@@ -10,8 +10,10 @@ Window {
   required property QtObject controller
   required property QtObject strings
   property bool choosingVocal: false
+  property bool addingProfile: false
+  property string newProfileName: ""
   readonly property real margin: Commons.Style.space(20)
-  readonly property int cardWidth: Commons.Style.space(470)
+  readonly property int cardWidth: Commons.Style.space(480)
   readonly property int cardHeight: Math.ceil(contents.implicitHeight + margin * 2)
 
   title: strings.t("guide.title")
@@ -26,12 +28,13 @@ Window {
   onClosing: {
     preparation.close()
     recordingReview.close()
+    profileView.close()
   }
 
   Connections {
     target: window.controller
     function onRecordingReady(sessionPath) {
-      recordingReview.openSession(sessionPath)
+      recordingReview.openSession(sessionPath, window.controller.activeProfile)
     }
   }
 
@@ -46,6 +49,14 @@ Window {
     if (seconds < 0) return "—"
     const wholeSeconds = Math.floor(Math.max(0, seconds))
     return Math.floor(wholeSeconds / 60) + ":" + String(wholeSeconds % 60).padStart(2, "0")
+  }
+
+  function submitNewProfile() {
+    const trimmed = newProfileName.trim()
+    if (trimmed === "") return
+    window.controller.createProfile(trimmed)
+    newProfileName = ""
+    addingProfile = false
   }
 
   FileDialog {
@@ -88,6 +99,17 @@ Window {
       if (window.controller.lastRecordingSession === recordingReview.sessionPath)
         window.controller.lastRecordingSession = ""
     }
+    onProfileUpdated: function(name) {
+      window.controller.refreshProfiles()
+    }
+    onOpenProfileRequested: function(name) {
+      if (name !== "") profileView.openProfile(name)
+    }
+  }
+
+  KaraokeProfileWindow {
+    id: profileView
+    strings: window.strings
   }
 
   Shortcut {
@@ -136,6 +158,61 @@ Window {
         focusable: true
         bordered: true
         onClicked: window.close()
+      }
+    }
+
+    RowLayout {
+      Layout.fillWidth: true
+      enabled: !window.controller.busy
+
+      Ui.Dropdown {
+        Layout.fillWidth: true
+        label: window.strings.t("guide.profile-label")
+        options: window.controller.profiles
+        value: window.controller.activeProfile
+        enabled: options.length > 0
+        onChanged: function(value) { window.controller.selectProfile(value) }
+      }
+
+      Ui.Button {
+        text: window.strings.t(window.addingProfile ? "guide.prepare-cancel" : "guide.profile-new")
+        focusable: true
+        bordered: true
+        onClicked: {
+          window.addingProfile = !window.addingProfile
+          window.newProfileName = ""
+        }
+      }
+
+      Ui.Button {
+        text: window.strings.t("guide.profile-open")
+        enabled: window.controller.activeProfile !== ""
+        focusable: true
+        bordered: true
+        onClicked: profileView.openProfile(window.controller.activeProfile)
+      }
+    }
+
+    RowLayout {
+      Layout.fillWidth: true
+      visible: window.addingProfile
+
+      Ui.TextField {
+        Layout.fillWidth: true
+        placeholderText: window.strings.t("guide.profile-name-placeholder")
+        maximumLength: 40
+        text: window.newProfileName
+        onTextEdited: window.newProfileName = text
+        onAccepted: window.submitNewProfile()
+      }
+
+      Ui.Button {
+        text: window.strings.t("guide.profile-create")
+        enabled: window.newProfileName.trim() !== ""
+        focusable: true
+        bordered: true
+        selected: true
+        onClicked: window.submitNewProfile()
       }
     }
 
@@ -265,7 +342,7 @@ Window {
         text: window.strings.t("guide.record-last")
         focusable: true
         bordered: true
-        onClicked: recordingReview.openSession(window.controller.lastRecordingSession)
+        onClicked: recordingReview.openSession(window.controller.lastRecordingSession, window.controller.activeProfile)
       }
 
       Ui.Button {

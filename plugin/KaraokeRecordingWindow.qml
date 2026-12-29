@@ -9,8 +9,11 @@ Window {
 
   required property QtObject strings
   signal sessionDiscarded()
+  signal profileUpdated(string name)
+  signal openProfileRequested(string name)
 
   property string sessionPath: ""
+  property string profileName: ""
   property string titleText: ""
   property real sessionDuration: 0
   property bool hasVocalGuide: false
@@ -29,6 +32,8 @@ Window {
   property int latencyMs: 55
   property bool includeVoiceMp3: false
 
+  property var analysis: null
+
   property real position: 0
   property real duration: 0
   property bool ready: false
@@ -40,6 +45,7 @@ Window {
 
   property string savedPath: ""
   property string savedVoicePath: ""
+  property string savedProfileName: ""
   property string noticeKey: ""
   property string errorKey: ""
 
@@ -47,8 +53,10 @@ Window {
   readonly property bool busy: loader.running || exporter.running || discarder.running
   readonly property string scriptPath: decodeURIComponent(
     String(Qt.resolvedUrl("karaoke-mix.py")).replace(/^file:\/\//, ""))
+  readonly property string profileScriptPath: decodeURIComponent(
+    String(Qt.resolvedUrl("karaoke-profile.py")).replace(/^file:\/\//, ""))
   readonly property real margin: Commons.Style.space(20)
-  readonly property int cardWidth: Commons.Style.space(490)
+  readonly property int cardWidth: Commons.Style.space(500)
   readonly property int cardHeight: Math.ceil(contents.implicitHeight + margin * 2)
 
   title: strings.t("guide.record-review-title")
@@ -69,9 +77,36 @@ Window {
     return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0")
   }
 
-  function openSession(path) {
+  function analysisHeadline() {
+    if (analyzer.running) return window.strings.t("guide.analysis-running")
+    if (!analysis || !analysis.ok) return ""
+    const modeLabel = analysis.scoreMode === "guide"
+      ? window.strings.t("guide.analysis-vs-guide")
+      : window.strings.t("guide.analysis-chromatic")
+    return window.strings.t("guide.analysis-summary")
+      .arg(Math.round(analysis.score))
+      .arg(modeLabel)
+      .arg(analysis.lowestNote + "–" + analysis.highestNote)
+      .arg(analysis.medianNote)
+  }
+
+  function analysisDetail() {
+    if (!analysis || !analysis.ok) return ""
+    const parts = []
+    const regs = analysis.registers || {}
+    if (regs.low) parts.push(window.strings.t("guide.analysis-reg-low").arg(regs.low.range).arg(Math.round(regs.low.meanAbsCents)))
+    if (regs.mid) parts.push(window.strings.t("guide.analysis-reg-mid").arg(regs.mid.range).arg(Math.round(regs.mid.meanAbsCents)))
+    if (regs.high) parts.push(window.strings.t("guide.analysis-reg-high").arg(regs.high.range).arg(Math.round(regs.high.meanAbsCents)))
+    const gc = analysis.guideComparison
+    if (gc && gc.octaveShift === 1) parts.push(window.strings.t("guide.analysis-oct-up"))
+    if (gc && gc.octaveShift === -1) parts.push(window.strings.t("guide.analysis-oct-down"))
+    return parts.join("  ·  ")
+  }
+
+  function openSession(path, activeProfile) {
     stopPreview()
     sessionPath = path
+    profileName = typeof activeProfile === "string" ? activeProfile : ""
     titleText = ""
     sessionDuration = 0
     hasVocalGuide = false
@@ -87,10 +122,12 @@ Window {
     voiceVolume = 110
     backingVolume = 85
     latencyMs = 55
+    analysis = null
     position = 0
     duration = 0
     savedPath = ""
     savedVoicePath = ""
+    savedProfileName = ""
     noticeKey = ""
     errorKey = ""
 
@@ -99,6 +136,15 @@ Window {
     show()
     raise()
     requestActivate()
+  }
+
+  function runAnalysis() {
+    if (sessionPath === "" || analyzer.running) return
+    analyzer.command = [
+      "/usr/bin/python3", "-B", profileScriptPath, "analyze-session",
+      "--latency-ms", String(latencyMs), sessionPath
+    ]
+    analyzer.running = true
   }
 
   function mixArgs(action, extraArgs) {
@@ -142,6 +188,7 @@ Window {
   function scheduleRepreview() {
     savedPath = ""
     savedVoicePath = ""
+    savedProfileName = ""
     noticeKey = ""
     if (player.running) repreviewTimer.restart()
   }
@@ -157,7 +204,12 @@ Window {
     noticeKey = ""
     savedPath = ""
     savedVoicePath = ""
-    const extra = includeVoiceMp3 ? ["--include-voice"] : []
+    savedProfileName = ""
+    const extra = []
+    if (includeVoiceMp3) extra.push("--include-voice")
+    if (profileName !== "") {
+      extra.push("--profile", profileName)
+    }
     exporter.command = mixArgs("export", extra)
     exporter.running = true
   }
@@ -204,6 +256,7 @@ Window {
       }
       const s = data.session || {}
       window.titleText = s.title || ""
+      if (typeof s.profileName === "string" && s.profileName !== "") window.profileName = s.profileName
       window.sessionDuration = typeof s.duration === "number" ? s.duration : 0
       window.duration = window.sessionDuration
       window.hasVocalGuide = typeof s.vocalGuidePath === "string" && s.vocalGuidePath !== ""
@@ -214,6 +267,19 @@ Window {
       window.latencyMs = typeof s.detectedLatencyMs === "number" ? s.detectedLatencyMs : 55
       window.latencySource = s.latencySource || "default"
       window.micSilent = !!s.micSilent
+      if (!window.micSilent) window.runAnalysis()
+    }
+  }
+
+  Process {
+    id: analyzer
+    stdout: StdioCollector { id: analysisOut }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) return
+      try {
+        const payload = JSON.parse(analysisOut.text)
+        if (payload.analysis) window.analysis = payload.analysis
+      } catch (_err) {}
     }
   }
 
@@ -264,6 +330,8 @@ Window {
       }
       window.savedPath = data.saved || ""
       window.savedVoicePath = data.savedVoice || ""
+      window.savedProfileName = data.profileName || ""
+      if (window.savedProfileName !== "") window.profileUpdated(window.savedProfileName)
     }
   }
 
@@ -302,7 +370,7 @@ Window {
     anchors.right: parent.right
     anchors.top: parent.top
     anchors.margins: window.margin
-    spacing: Commons.Style.space(12)
+    spacing: Commons.Style.space(11)
 
     RowLayout {
       Layout.fillWidth: true
@@ -311,7 +379,9 @@ Window {
         spacing: Commons.Style.space(2)
         ReviewText {
           Layout.fillWidth: true
-          text: window.strings.t("guide.record-review-title")
+          text: window.profileName !== ""
+                ? window.strings.t("guide.record-review-title") + " · " + window.profileName
+                : window.strings.t("guide.record-review-title")
           font.pixelSize: Commons.Style.font.subtitle
           font.bold: true
         }
@@ -338,6 +408,28 @@ Window {
       wrapMode: Text.WordWrap
       font.bold: true
       text: window.strings.t("guide.record-mic-silent")
+    }
+
+    ColumnLayout {
+      Layout.fillWidth: true
+      visible: analyzer.running || (window.analysis !== null && window.analysis.ok)
+      spacing: Commons.Style.space(3)
+
+      ReviewText {
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+        font.bold: true
+        text: window.analysisHeadline()
+      }
+
+      ReviewText {
+        Layout.fillWidth: true
+        visible: window.analysisDetail() !== ""
+        wrapMode: Text.WordWrap
+        font.pixelSize: Commons.Style.font.bodySmall
+        opacity: 0.8
+        text: window.analysisDetail()
+      }
     }
 
     ColumnLayout {
@@ -587,11 +679,25 @@ Window {
       }
     }
 
-    ReviewText {
+    RowLayout {
       Layout.fillWidth: true
       visible: window.savedPath !== ""
-      wrapMode: Text.WordWrap
-      text: window.strings.t("guide.record-saved").arg(window.savedPath.split("/").pop())
+
+      ReviewText {
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+        text: window.savedProfileName !== ""
+              ? window.strings.t("guide.record-saved-profile").arg(window.savedProfileName).arg(window.savedPath.split("/").pop())
+              : window.strings.t("guide.record-saved").arg(window.savedPath.split("/").pop())
+      }
+
+      Ui.Button {
+        visible: window.savedProfileName !== ""
+        text: window.strings.t("guide.profile-open")
+        focusable: true
+        bordered: true
+        onClicked: window.openProfileRequested(window.savedProfileName)
+      }
     }
 
     ReviewText {

@@ -47,6 +47,9 @@ Scope {
   property bool syncCancelling: false
   property string delayHeadsetLoaded: ""
 
+  property var profiles: []
+  property string activeProfile: ""
+
   property bool recordEnabled: false
   property bool recordingActive: false
   property int recordingSeconds: 0
@@ -66,6 +69,8 @@ Scope {
     String(Qt.resolvedUrl("karaoke-guide.py")).replace(/^file:\/\//, ""))
   readonly property string syncScriptPath: decodeURIComponent(
     String(Qt.resolvedUrl("karaoke-sync.py")).replace(/^file:\/\//, ""))
+  readonly property string profileScriptPath: decodeURIComponent(
+    String(Qt.resolvedUrl("karaoke-profile.py")).replace(/^file:\/\//, ""))
 
   signal opening()
   signal playbackReady()
@@ -73,6 +78,15 @@ Scope {
 
   onDelayChanged: pushYouTubeConfig()
   onHeadsetChanged: applyHeadsetDelay()
+
+  function toProfileOptions(list) {
+    if (!Array.isArray(list)) return []
+    return list.map(function(row) {
+      const count = row.songsCount || 0
+      const suffix = count > 0 ? " (" + count + ")" : ""
+      return { value: row.name, label: row.name + suffix }
+    })
+  }
 
   function applyHeadsetDelay() {
     if (headset === "" || headset === delayHeadsetLoaded) return
@@ -100,6 +114,29 @@ Scope {
 
   function refreshOutputs() {
     if (!devices.running && !active) devices.running = true
+  }
+
+  function refreshProfiles() {
+    if (!profileListProc.running) {
+      profileListProc.command = ["/usr/bin/python3", "-B", profileScriptPath, "list"]
+      profileListProc.running = true
+    }
+  }
+
+  function selectProfile(name) {
+    if (name === activeProfile) return
+    activeProfile = name
+    if (!profileSelectProc.running) {
+      profileSelectProc.command = ["/usr/bin/python3", "-B", profileScriptPath, "select", name]
+      profileSelectProc.running = true
+    }
+  }
+
+  function createProfile(name) {
+    const trimmed = name.trim()
+    if (trimmed === "" || profileCreateProc.running) return
+    profileCreateProc.command = ["/usr/bin/python3", "-B", profileScriptPath, "create", trimmed]
+    profileCreateProc.running = true
   }
 
   function clearSyncStatus() {
@@ -200,6 +237,7 @@ Scope {
     if (youtubeGuideFile) args.push("--original-file")
     if (recordEnabled) {
       args.push("--record")
+      if (activeProfile !== "") args.push("--profile", activeProfile)
       if (samePair) {
         args.push("--sync-offset", String(syncOffset))
         args.push("--sync-transposed", String(syncTransposed))
@@ -279,12 +317,38 @@ Scope {
       const payload = JSON.parse(deviceResponse.text)
       guide.outputs = payload.devices
       if (typeof payload.guidesFolder === "string") guide.guidesFolder = payload.guidesFolder
+      if (Array.isArray(payload.profiles)) guide.profiles = guide.toProfileOptions(payload.profiles)
+      if (typeof payload.activeProfile === "string") guide.activeProfile = payload.activeProfile
       if (guide.errorKey === "guide.devices-error") guide.errorKey = ""
       if (!guide.outputs.some(row => row.value === guide.headset))
         guide.headset = guide.outputs.length === 1 ? guide.outputs[0].value : ""
       guide.applyHeadsetDelay()
     }
   }
+
+  Process {
+    id: profileListProc
+    stdout: StdioCollector { id: profileListOut }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) return
+      const payload = JSON.parse(profileListOut.text)
+      if (Array.isArray(payload.profiles)) guide.profiles = guide.toProfileOptions(payload.profiles)
+      if (typeof payload.active === "string" && payload.active !== "") guide.activeProfile = payload.active
+    }
+  }
+
+  Process {
+    id: profileCreateProc
+    stdout: StdioCollector { id: profileCreateOut }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) return
+      const payload = JSON.parse(profileCreateOut.text)
+      if (Array.isArray(payload.profiles)) guide.profiles = guide.toProfileOptions(payload.profiles)
+      if (typeof payload.active === "string") guide.activeProfile = payload.active
+    }
+  }
+
+  Process { id: profileSelectProc }
 
   Timer {
     id: delaySaveTimer
