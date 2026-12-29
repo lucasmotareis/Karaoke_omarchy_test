@@ -11,7 +11,7 @@ Window {
   required property QtObject strings
   property bool choosingVocal: false
   readonly property real margin: Commons.Style.space(20)
-  readonly property int cardWidth: Commons.Style.space(450)
+  readonly property int cardWidth: Commons.Style.space(470)
   readonly property int cardHeight: Math.ceil(contents.implicitHeight + margin * 2)
 
   title: strings.t("guide.title")
@@ -23,10 +23,22 @@ Window {
   height: cardHeight
   minimumHeight: cardHeight
   maximumHeight: cardHeight
-  onClosing: preparation.close()
+  onClosing: {
+    preparation.close()
+    recordingReview.close()
+  }
+
+  Connections {
+    target: window.controller
+    function onRecordingReady(sessionPath) {
+      recordingReview.openSession(sessionPath)
+    }
+  }
 
   function chooseTrack(vocal) {
     choosingVocal = vocal
+    if (vocal && window.controller.guidesFolder !== "")
+      picker.currentFolder = "file://" + window.controller.guidesFolder
     picker.open()
   }
 
@@ -40,7 +52,7 @@ Window {
     id: picker
     title: window.strings.t(window.choosingVocal ? "guide.vocal" : "guide.instrumental")
     fileMode: FileDialog.OpenFile
-    nameFilters: window.choosingVocal || !window.controller.youtubeMode ? [
+    nameFilters: window.choosingVocal ? [
       window.strings.t("guide.audio-files") + " (*.mp3 *.wav *.ogg *.opus *.flac *.m4a *.aac *.aif *.aiff)",
       window.strings.t("guide.all-files") + " (*)"
     ] : [
@@ -52,7 +64,7 @@ Window {
       if (window.choosingVocal) window.controller.useVocalFile(path)
       else {
         window.controller.instrumental = path
-        if (window.controller.youtubeMode) window.controller.backingLink = ""
+        window.controller.backingLink = ""
         window.controller.clearSyncStatus()
       }
       window.controller.errorKey = ""
@@ -69,6 +81,15 @@ Window {
     }
   }
 
+  KaraokeRecordingWindow {
+    id: recordingReview
+    strings: window.strings
+    onSessionDiscarded: {
+      if (window.controller.lastRecordingSession === recordingReview.sessionPath)
+        window.controller.lastRecordingSession = ""
+    }
+  }
+
   Shortcut {
     sequence: "Escape"
     enabled: !picker.visible
@@ -80,61 +101,6 @@ Window {
     color: Commons.Color.popups.text
     font.family: Commons.Style.font.family
     font.pixelSize: Commons.Style.font.body
-  }
-
-  component TrackPicker: RowLayout {
-    id: trackRow
-    required property string label
-    required property string path
-    required property string cue
-    readonly property real cueWidth: Commons.Style.space(98)
-    signal browse()
-    signal cueEdited(string text)
-
-    ColumnLayout {
-      Layout.fillWidth: true
-      spacing: Commons.Style.space(3)
-
-      GuideText {
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
-        text: trackRow.label
-        font.bold: true
-      }
-
-      GuideText {
-        Layout.fillWidth: true
-        elide: Text.ElideMiddle
-        text: trackRow.path.split("/").pop() || window.strings.t("guide.unselected")
-        opacity: 0.75
-      }
-    }
-
-    Ui.Button {
-      text: window.strings.t("guide.choose")
-      focusable: true
-      bordered: true
-      onClicked: trackRow.browse()
-    }
-
-    ColumnLayout {
-      Layout.minimumWidth: trackRow.cueWidth
-      Layout.maximumWidth: trackRow.cueWidth
-      spacing: Commons.Style.space(3)
-
-      GuideText {
-        text: window.strings.t("guide.youtube-point")
-        font.pixelSize: Commons.Style.font.bodySmall
-      }
-
-      Ui.TextField {
-        Layout.fillWidth: true
-        text: trackRow.cue
-        maximumLength: 20
-        placeholderText: "0:00"
-        onTextEdited: trackRow.cueEdited(text)
-      }
-    }
   }
 
   ColumnLayout {
@@ -156,33 +122,6 @@ Window {
       }
 
       Ui.Button {
-        text: window.strings.t("guide.close")
-        focusable: true
-        bordered: true
-        onClicked: window.close()
-      }
-    }
-
-    RowLayout {
-      Layout.fillWidth: true
-
-      Ui.ButtonGroup {
-        options: [
-          { value: "files", label: window.strings.t("guide.source-files") },
-          { value: "youtube", label: "YouTube" }
-        ]
-        value: window.controller.sourceMode
-        enabled: !window.controller.busy
-        onChanged: function(value) {
-          window.controller.sourceMode = value
-          window.controller.errorKey = ""
-          window.controller.clearSyncStatus()
-        }
-      }
-
-      Item { Layout.fillWidth: true }
-
-      Ui.Button {
         text: window.strings.t("guide.prepare-title")
         focusable: true
         bordered: true
@@ -191,48 +130,17 @@ Window {
           preparation.requestActivate()
         }
       }
-    }
 
-    TrackPicker {
-      Layout.fillWidth: true
-      visible: !window.controller.youtubeMode
-      label: window.strings.t("guide.instrumental")
-      path: window.controller.instrumental
-      cue: window.controller.localBackingCue
-      enabled: !window.controller.busy
-      onBrowse: window.chooseTrack(false)
-      onCueEdited: function(text) {
-        window.controller.localBackingCue = text
-        window.controller.cuesAutoFilled = false
+      Ui.Button {
+        text: window.strings.t("guide.close")
+        focusable: true
+        bordered: true
+        onClicked: window.close()
       }
-    }
-
-    TrackPicker {
-      Layout.fillWidth: true
-      visible: !window.controller.youtubeMode
-      label: window.strings.t("guide.vocal")
-      path: window.controller.vocal
-      cue: window.controller.localVocalCue
-      enabled: !window.controller.busy
-      onBrowse: window.chooseTrack(true)
-      onCueEdited: function(text) {
-        window.controller.localVocalCue = text
-        window.controller.cuesAutoFilled = false
-      }
-    }
-
-    GuideText {
-      Layout.fillWidth: true
-      visible: !window.controller.youtubeMode
-      wrapMode: Text.WordWrap
-      font.pixelSize: Commons.Style.font.bodySmall
-      opacity: 0.75
-      text: window.strings.t("guide.same-version")
     }
 
     KaraokeYouTubeFields {
       Layout.fillWidth: true
-      visible: window.controller.youtubeMode
       controller: window.controller
       strings: window.strings
       onChooseBacking: window.chooseTrack(false)
@@ -270,19 +178,10 @@ Window {
 
     RowLayout {
       Layout.fillWidth: true
-      spacing: Commons.Style.space(28)
+      spacing: Commons.Style.space(14)
 
       Ui.NumberField {
-        visible: !window.controller.youtubeMode
-        enabled: !window.controller.busy
-        label: window.strings.t("guide.volume")
-        value: window.controller.volume
-        stepSize: 5
-        onModified: function(value) { window.controller.volume = value }
-      }
-
-      Ui.NumberField {
-        enabled: !window.controller.syncing && (!window.controller.active || window.controller.youtubeMode)
+        enabled: !window.controller.syncing
         label: window.strings.t("guide.delay")
         fieldWidth: Commons.Style.space(106)
         from: -1000
@@ -291,6 +190,17 @@ Window {
         value: window.controller.delay
         onModified: function(value) { window.controller.setUserDelay(value) }
       }
+
+      Item { Layout.fillWidth: true }
+
+      Ui.Button {
+        text: window.strings.t(window.controller.recordEnabled ? "guide.record-toggle-on" : "guide.record-toggle-off")
+        selected: window.controller.recordEnabled
+        enabled: !window.controller.busy
+        focusable: true
+        bordered: true
+        onClicked: window.controller.recordEnabled = !window.controller.recordEnabled
+      }
     }
 
     GuideText {
@@ -298,37 +208,28 @@ Window {
       wrapMode: Text.WordWrap
       font.pixelSize: Commons.Style.font.bodySmall
       opacity: 0.75
-      text: window.strings.t(window.controller.youtubeMode ? "guide.youtube-delay" : "guide.delay-help")
-    }
-
-    RowLayout {
-      Layout.fillWidth: true
-      visible: window.controller.ready && !window.controller.youtubeMode
-      enabled: !window.controller.stopping && window.controller.duration > 0
-
-      GuideText { text: window.formatTime(window.controller.position) }
-
-      Ui.PanelSlider {
-        Layout.fillWidth: true
-        Layout.preferredHeight: implicitHeight
-        minimum: 0
-        maximum: Math.max(1, window.controller.duration)
-        value: window.controller.position
-        onReleased: function(position) { window.controller.controlPlayback("seek", position) }
-      }
-
-      GuideText { text: window.formatTime(window.controller.duration) }
+      text: window.strings.t("guide.youtube-delay")
     }
 
     GuideText {
       Layout.fillWidth: true
-      visible: window.controller.ready && window.controller.youtubeMode
+      visible: window.controller.ready
       wrapMode: Text.WordWrap
       text: window.controller.webBacking < 0 || window.controller.webOriginal < 0
             ? window.strings.t("guide.youtube-wait")
             : window.strings.t("guide.youtube-clocks")
                 .arg(window.formatTime(window.controller.webBacking))
                 .arg(window.formatTime(window.controller.webOriginal))
+    }
+
+    GuideText {
+      Layout.fillWidth: true
+      visible: window.controller.recordingActive || window.controller.recordingStage !== ""
+      wrapMode: Text.WordWrap
+      font.bold: true
+      text: window.controller.recordingStage !== ""
+            ? window.strings.t(window.controller.recordingStage)
+            : window.strings.t("guide.record-live").arg(window.formatTime(window.controller.recordingSeconds))
     }
 
     RowLayout {
@@ -338,12 +239,11 @@ Window {
         visible: !window.controller.syncing
         text: window.strings.t(window.controller.ready
                               ? (window.controller.paused ? "guide.resume" : "guide.pause")
-                              : (window.controller.youtubeMode ? "guide.youtube-open" : "guide.play"))
+                              : "guide.youtube-open")
         focusable: true
         bordered: true
         enabled: window.controller.canPlay || (window.controller.ready && !window.controller.stopping &&
-                 (!window.controller.youtubeMode ||
-                  (window.controller.webBacking >= 0 && window.controller.webOriginal >= 0)))
+                 window.controller.webBacking >= 0 && window.controller.webOriginal >= 0)
         onClicked: {
           if (window.controller.ready) window.controller.controlPlayback("pause")
           else window.controller.start()
@@ -360,6 +260,15 @@ Window {
       }
 
       Ui.Button {
+        visible: !window.controller.active && !window.controller.syncing &&
+                 window.controller.lastRecordingSession !== ""
+        text: window.strings.t("guide.record-last")
+        focusable: true
+        bordered: true
+        onClicked: recordingReview.openSession(window.controller.lastRecordingSession)
+      }
+
+      Ui.Button {
         visible: window.controller.syncing
         enabled: !window.controller.syncCancelling
         text: window.strings.t("guide.prepare-cancel")
@@ -369,7 +278,7 @@ Window {
       }
 
       Ui.Button {
-        visible: window.controller.ready && window.controller.youtubeMode
+        visible: window.controller.ready
         enabled: window.controller.webCanSync && !window.controller.stopping
         text: window.strings.t("guide.youtube-sync")
         focusable: true
@@ -378,7 +287,7 @@ Window {
       }
 
       Ui.Button {
-        visible: window.controller.ready && window.controller.youtubeMode
+        visible: window.controller.ready
         enabled: window.controller.webCanSync && !window.controller.stopping
         text: window.strings.t("guide.youtube-go-cue")
         focusable: true
@@ -401,7 +310,7 @@ Window {
         wrapMode: Text.WordWrap
         text: window.controller.syncing
               ? window.strings.t(window.controller.syncCancelling ? "guide.prepare-cancelling" : window.controller.syncStage)
-              : window.strings.t(window.controller.youtubeMode ? "guide.youtube-opening" : "guide.preparing")
+              : window.strings.t("guide.youtube-opening")
       }
     }
 
@@ -417,8 +326,7 @@ Window {
 
     GuideText {
       Layout.fillWidth: true
-      visible: window.controller.ready && window.controller.youtubeMode &&
-               window.controller.webNotice !== ""
+      visible: window.controller.ready && window.controller.webNotice !== ""
       wrapMode: Text.WordWrap
       text: visible ? window.strings.t(window.controller.webNotice) : ""
     }

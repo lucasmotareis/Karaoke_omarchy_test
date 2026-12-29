@@ -15,13 +15,6 @@ Panel {
   ipcTarget: "omarchy.audio"
 
   KaraokeReturn {
-    id: karaokeReturn
-    panelOpen: root.opened
-    foreground: root.barForeground
-    fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-  }
-
-  KaraokeReturn {
     id: karaokeLineReturn
     route: "line"
     panelOpen: root.opened
@@ -56,7 +49,9 @@ Panel {
   function platformHides(node) {
     if (!node) return false
     const name = String(node.name || "")
-    return name.startsWith("karaoke-voice-guide-") || name.startsWith("output.karaoke-voice-guide-")
+    return name.startsWith("karaoke-voice-guide-")
+      || name.startsWith("output.karaoke-voice-guide-")
+      || name.startsWith("input.karaoke-voice-guide-")
       || AudioNodes.platformHides(name, nodeNames)
   }
 
@@ -891,11 +886,6 @@ Panel {
                 width: parent.width
               }
             }
-          }
-
-          Loader {
-            width: parent.width
-            sourceComponent: karaokeReturn.control
           }
 
           Row {

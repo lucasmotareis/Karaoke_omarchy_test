@@ -18,6 +18,9 @@ from pathlib import Path
 from karaoke_guide_audio import (
     LINE, GuideError, GuideRoute, GuideTracks, check_outputs, headphones, require_headphone, save_headset_delay,
 )
+from karaoke_mix import load_saved_mic_latency
+from karaoke_paths import ensure_karaoke_folders, guides_folder
+from karaoke_record import KaraokeRecorder, RecordingMetadata
 from karaoke_routes import audio_objects
 from karaoke_youtube_browser import WatchTrack, parse_cue, start_browser
 from karaoke_youtube_session import CuePoints, SyncCurve, YouTubePair
@@ -174,8 +177,8 @@ def play(tracks: GuideTracks, headset: str) -> None:
         transport(connection, route)
 
 
-def youtube_transport(pair: YouTubePair, headset: str) -> None:
-    emit(ready=True)
+def youtube_transport(pair: YouTubePair, headset: str, *, recorder: KaraokeRecorder | None = None) -> None:
+    emit(ready=True, recordingActive=recorder is not None)
     next_poll = 0.0
     next_output_check = 0.0
     last_notice: str | None = None
@@ -204,12 +207,21 @@ def youtube_transport(pair: YouTubePair, headset: str) -> None:
             if now >= next_poll:
                 backing, original = pair.positions()
                 auto_notice = pair.step_auto_sync(backing, original, now=now)
+                if recorder is not None:
+                    is_ad = bool(backing and pair._is_likely_ad(backing))
+                    recorder.note_position(
+                        backing.at(now) if backing else None,
+                        playing=bool(backing and backing.playing),
+                        is_ad=is_ad,
+                    )
                 payload = dict(
                     webBacking=backing.seconds if backing else None,
                     webOriginal=original.seconds if original else None,
                     webCanSync=bool(backing and original and backing.seekable and original.seekable),
                     paused=not ((backing and backing.playing) or (original and original.playing)),
                 )
+                if recorder is not None:
+                    payload["recordingSeconds"] = int(recorder.elapsed)
                 if auto_notice is not None and auto_notice != last_notice:
                     payload["webNotice"] = auto_notice
                     last_notice = auto_notice
@@ -220,6 +232,23 @@ def youtube_transport(pair: YouTubePair, headset: str) -> None:
                     if -2.0 <= target <= 1.0:
                         poll_interval = YOUTUBE_POLL_FINE
                 next_poll = now + poll_interval
+
+
+def _infer_song_title(args: argparse.Namespace) -> str:
+    if getattr(args, "song_title", "").strip():
+        return args.song_title.strip()
+    if args.original_file:
+        stem = Path(args.original).stem
+        for suffix in (" - Voz-guia", " - Instrumental"):
+            if suffix in stem:
+                stem = stem.split(suffix, 1)[0]
+        if stem.strip():
+            return stem.strip()
+    if args.backing_file:
+        stem = Path(args.backing).stem.strip()
+        if stem:
+            return stem
+    return "Karaokê"
 
 
 def play_youtube(args: argparse.Namespace) -> None:
@@ -242,11 +271,30 @@ def play_youtube(args: argparse.Namespace) -> None:
     initial_cues = CuePoints(backing_cue, original_cue, args.delay)
     expected_duration = args.backing_duration if args.backing_duration and args.backing_duration > 0 else None
     sync_curve = SyncCurve.from_file(args.sync_map) if args.sync_map else None
+
+    recorder: KaraokeRecorder | None = None
+    if args.record:
+        vocal_path = Path(args.original).resolve() if args.original_file else None
+        offset_val = args.sync_offset if args.sync_offset is not None else (original_cue - backing_cue)
+        recorder = KaraokeRecorder(
+            LINE.sink,
+            default_latency_ms=load_saved_mic_latency(),
+            metadata=RecordingMetadata(
+                song_title=_infer_song_title(args),
+                vocal_path=vocal_path,
+                sync_offset=offset_val,
+                sync_transposed=args.sync_transposed,
+                sync_tempo_drift=args.sync_tempo_drift,
+            ),
+        )
+
+    session_file: Path | None = None
     with session(args.headset) as (stack, folder):
         ensure_line()
         check_outputs(LINE.sink, args.headset)
+        backing_sink = recorder.start(stack) if recorder is not None else LINE.sink
         pair = YouTubePair(
-            start_browser(stack, folder, "Backing", LINE.sink, backing),
+            start_browser(stack, folder, "Backing", backing_sink, backing),
             start_browser(stack, folder, "Original", args.headset, original),
             backing,
             original,
@@ -255,7 +303,21 @@ def play_youtube(args: argparse.Namespace) -> None:
             expected_backing_duration=expected_duration,
             sync_curve=sync_curve,
         )
-        youtube_transport(pair, args.headset)
+        try:
+            youtube_transport(pair, args.headset, recorder=recorder)
+        except SystemExit:
+            pass
+        finally:
+            if recorder is not None:
+                # Ignore repeated SIGTERM while flushing the recorded FLAC files.
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                emit(recordingStage="guide.record-finalizing")
+                try:
+                    session_file = recorder.finalize()
+                except GuideError as error:
+                    emit(webNotice=str(error))
+    if session_file is not None:
+        emit(recording=str(session_file))
 
 
 def stop(_signum, _frame) -> None:
@@ -286,6 +348,11 @@ def main() -> int:
     web_player.add_argument("--backing-duration", type=float, default=0.0)
     web_player.add_argument("--sync-map", type=Path)
     web_player.add_argument("--no-auto-sync", action="store_true")
+    web_player.add_argument("--record", action="store_true")
+    web_player.add_argument("--song-title", default="")
+    web_player.add_argument("--sync-offset", type=float, default=None)
+    web_player.add_argument("--sync-transposed", type=int, default=0)
+    web_player.add_argument("--sync-tempo-drift", action="store_true")
     web_player.add_argument("headset")
     web_player.add_argument("backing")
     web_player.add_argument("original")
@@ -294,7 +361,11 @@ def main() -> int:
 
     try:
         if args.action == "devices":
-            emit(devices=headphones(audio_objects("sinks")))
+            try:
+                ensure_karaoke_folders()
+            except OSError:
+                pass
+            emit(devices=headphones(audio_objects("sinks")), guidesFolder=str(guides_folder()))
         elif args.action == "save-delay":
             save_headset_delay(args.headset, args.delay)
             emit(saved=True)

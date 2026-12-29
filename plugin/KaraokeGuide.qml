@@ -9,7 +9,7 @@ Scope {
 
   property color foreground: Commons.Color.foreground
   property string fontFamily: Commons.Style.font.family
-  property string sourceMode: "files"
+  property string sourceMode: "youtube"
   property string instrumental: ""
   property string vocal: ""
   property string backingLink: ""
@@ -20,6 +20,7 @@ Scope {
   property string localVocalCue: ""
   property bool youtubeGuideFile: false
   property var outputs: []
+  property string guidesFolder: ""
   property string headset: ""
   property int volume: 50
   property int delay: 0
@@ -36,6 +37,8 @@ Scope {
   property string syncStage: ""
   property string syncNotice: ""
   property real syncOffset: 0
+  property int syncTransposed: 0
+  property bool syncTempoDrift: false
   property real syncedBackingDuration: 0
   property string syncedMapPath: ""
   property string syncedPairKey: ""
@@ -44,15 +47,19 @@ Scope {
   property bool syncCancelling: false
   property string delayHeadsetLoaded: ""
 
+  property bool recordEnabled: false
+  property bool recordingActive: false
+  property int recordingSeconds: 0
+  property string recordingStage: ""
+  property string lastRecordingSession: ""
+
   readonly property bool active: player.running
   readonly property bool syncing: syncer.running
   readonly property bool busy: active || syncing
   readonly property bool discovering: devices.running
-  readonly property bool youtubeMode: sourceMode === "youtube"
-  readonly property bool hasTracks: youtubeMode
-                                    ? (backingLink.trim() !== "" || instrumental !== "") &&
-                                      (youtubeGuideFile ? vocal !== "" : originalLink.trim() !== "")
-                                    : instrumental !== "" && vocal !== ""
+  readonly property bool youtubeMode: true
+  readonly property bool hasTracks: (backingLink.trim() !== "" || instrumental !== "") &&
+                                    (youtubeGuideFile ? vocal !== "" : originalLink.trim() !== "")
   readonly property bool canSync: !active && !syncing && hasTracks
   readonly property bool canPlay: !active && !syncing && !discovering && headset !== "" && hasTracks
   readonly property string scriptPath: decodeURIComponent(
@@ -62,6 +69,7 @@ Scope {
 
   signal opening()
   signal playbackReady()
+  signal recordingReady(string sessionPath)
 
   onDelayChanged: pushYouTubeConfig()
   onHeadsetChanged: applyHeadsetDelay()
@@ -99,23 +107,20 @@ Scope {
     syncedPairKey = ""
     syncedBackingDuration = 0
     syncedMapPath = ""
+    syncTransposed = 0
+    syncTempoDrift = false
     if (cuesAutoFilled) {
       backingCue = ""
       originalCue = ""
-      localBackingCue = ""
-      localVocalCue = ""
       cuesAutoFilled = false
     }
   }
 
   function currentPairKey() {
-    if (youtubeMode) {
-      const backingIsFile = backingLink.trim() === ""
-      const b = backingIsFile ? "f:" + instrumental : "u:" + backingLink.trim()
-      const o = youtubeGuideFile ? "f:" + vocal : "u:" + originalLink.trim()
-      return "youtube|" + b + "|" + o
-    }
-    return "files|f:" + instrumental + "|f:" + vocal
+    const backingIsFile = backingLink.trim() === ""
+    const b = backingIsFile ? "f:" + instrumental : "u:" + backingLink.trim()
+    const o = youtubeGuideFile ? "f:" + vocal : "u:" + originalLink.trim()
+    return "youtube|" + b + "|" + o
   }
 
   function useVocalFile(path) {
@@ -131,8 +136,8 @@ Scope {
     syncNotice = ""
     autoStartAfterSync = !!launchAfter
     syncCancelling = false
-    const backingIsFile = !youtubeMode || backingLink.trim() === ""
-    const originalIsFile = !youtubeMode || youtubeGuideFile
+    const backingIsFile = backingLink.trim() === ""
+    const originalIsFile = youtubeGuideFile
     syncStage = (!backingIsFile || !originalIsFile) ? "guide.sync-downloading" : "guide.sync-analyzing"
     const args = ["/usr/bin/python3", "-B", syncScriptPath]
     if (backingIsFile) args.push("--backing-file")
@@ -154,9 +159,7 @@ Scope {
 
   function start() {
     if (!canPlay) return
-    const cuesBlank = youtubeMode
-      ? backingCue.trim() === "" && originalCue.trim() === ""
-      : localBackingCue.trim() === "" && localVocalCue.trim() === ""
+    const cuesBlank = backingCue.trim() === "" && originalCue.trim() === ""
     if (cuesBlank && syncedPairKey !== currentPairKey()) {
       autoSync(true)
       return
@@ -175,32 +178,49 @@ Scope {
     webOriginal = -1
     webCanSync = false
     webNotice = ""
+    recordingActive = false
+    recordingSeconds = 0
+    recordingStage = ""
+
     const command = ["/usr/bin/python3", "-B", scriptPath]
     const backingIsFile = backingLink.trim() === ""
     const samePair = syncedPairKey === currentPairKey()
     const hasDuration = syncedBackingDuration > 0 && samePair
     const hasMap = syncedMapPath !== "" && samePair
-    player.command = youtubeMode ? command.concat(
-      ["youtube", "--backing-cue", backingCue, "--original-cue", originalCue,
-       "--delay", String(delay)],
-      hasDuration ? ["--backing-duration", String(syncedBackingDuration)] : [],
-      hasMap ? ["--sync-map", syncedMapPath] : [],
-      backingIsFile ? ["--backing-file"] : [],
-      youtubeGuideFile ? ["--original-file"] : [],
-      ["--", headset, backingIsFile ? instrumental : backingLink, youtubeGuideFile ? vocal : originalLink]
-    ) : command.concat([
-      "play",
-      "--volume", String(volume), "--delay", String(delay),
-      "--backing-cue", localBackingCue, "--original-cue", localVocalCue,
-      "--", headset, instrumental, vocal
-    ])
+
+    const args = [
+      "youtube",
+      "--backing-cue", backingCue,
+      "--original-cue", originalCue,
+      "--delay", String(delay),
+    ]
+    if (hasDuration) args.push("--backing-duration", String(syncedBackingDuration))
+    if (hasMap) args.push("--sync-map", syncedMapPath)
+    if (backingIsFile) args.push("--backing-file")
+    if (youtubeGuideFile) args.push("--original-file")
+    if (recordEnabled) {
+      args.push("--record")
+      if (samePair) {
+        args.push("--sync-offset", String(syncOffset))
+        args.push("--sync-transposed", String(syncTransposed))
+        if (syncTempoDrift) args.push("--sync-tempo-drift")
+      }
+    }
+    args.push("--", headset, backingIsFile ? instrumental : backingLink, youtubeGuideFile ? vocal : originalLink)
+
+    player.command = command.concat(args)
     player.running = true
   }
 
   function stop() {
     if (!active || stopping) return
     stopping = true
-    player.signal(15)
+    if (ready) {
+      player.write(JSON.stringify({ action: "stop" }) + "\n")
+      stopFallbackTimer.restart()
+    } else {
+      player.signal(15)
+    }
   }
 
   function controlPlayback(action, position) {
@@ -214,7 +234,7 @@ Scope {
   }
 
   function pushYouTubeConfig() {
-    if (active && ready && youtubeMode && !stopping)
+    if (active && ready && !stopping)
       player.write(JSON.stringify({ action: "youtube-config", backingCue, originalCue, delay }) + "\n")
   }
 
@@ -239,6 +259,12 @@ Scope {
     }
   }
 
+  Timer {
+    id: stopFallbackTimer
+    interval: 6000
+    onTriggered: if (player.running) player.signal(15)
+  }
+
   Process {
     id: devices
     command: ["/usr/bin/python3", "-B", guide.scriptPath, "devices"]
@@ -250,7 +276,9 @@ Scope {
         guide.errorKey = "guide.devices-error"
         return
       }
-      guide.outputs = JSON.parse(deviceResponse.text).devices
+      const payload = JSON.parse(deviceResponse.text)
+      guide.outputs = payload.devices
+      if (typeof payload.guidesFolder === "string") guide.guidesFolder = payload.guidesFolder
       if (guide.errorKey === "guide.devices-error") guide.errorKey = ""
       if (!guide.outputs.some(row => row.value === guide.headset))
         guide.headset = guide.outputs.length === 1 ? guide.outputs[0].value : ""
@@ -283,14 +311,11 @@ Scope {
         if (event.stage) guide.syncStage = event.stage
         if (event.error) guide.errorKey = event.error
         if (typeof event.backingCue === "string" && typeof event.originalCue === "string") {
-          if (guide.youtubeMode) {
-            guide.backingCue = event.backingCue
-            guide.originalCue = event.originalCue
-          } else {
-            guide.localBackingCue = event.backingCue
-            guide.localVocalCue = event.originalCue
-          }
+          guide.backingCue = event.backingCue
+          guide.originalCue = event.originalCue
           guide.syncOffset = typeof event.offset === "number" ? event.offset : 0
+          guide.syncTransposed = typeof event.transposed === "number" ? event.transposed : 0
+          guide.syncTempoDrift = !!event.tempoDrift
           guide.syncedBackingDuration = typeof event.backingDuration === "number" ? event.backingDuration : 0
           guide.syncedMapPath = typeof event.syncMapPath === "string" ? event.syncMapPath : ""
           guide.syncedPairKey = guide.currentPairKey()
@@ -328,6 +353,13 @@ Scope {
           guide.ready = true
           guide.playbackReady()
         }
+        if (typeof event.recordingActive === "boolean") guide.recordingActive = event.recordingActive
+        if (typeof event.recordingSeconds === "number") guide.recordingSeconds = event.recordingSeconds
+        if (typeof event.recordingStage === "string") guide.recordingStage = event.recordingStage
+        if (typeof event.recording === "string" && event.recording !== "") {
+          guide.lastRecordingSession = event.recording
+          guide.recordingReady(event.recording)
+        }
         if (typeof event.duration === "number") guide.duration = event.duration
         if (typeof event.position === "number") guide.position = event.position
         if (typeof event.paused === "boolean") guide.paused = event.paused
@@ -338,9 +370,12 @@ Scope {
       }
     }
     onExited: function(exitCode) {
+      stopFallbackTimer.stop()
       if (exitCode !== 0 && !guide.stopping && guide.errorKey === "") guide.errorKey = "guide.playback"
       guide.ready = false
       guide.stopping = false
+      guide.recordingActive = false
+      guide.recordingStage = ""
       guide.position = 0
       guide.webCanSync = false
       if (window.visible && guide.errorKey === "guide.headset-lost") guide.refreshOutputs()
