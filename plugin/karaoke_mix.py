@@ -12,7 +12,8 @@ from pathlib import Path
 import numpy as np
 
 from karaoke_guide_audio import GuideError
-from karaoke_paths import clean_title, recordings_folder
+from karaoke_paths import clean_title, ensure_profile_folders, recordings_folder, sanitize_profile_name
+from karaoke_profiles import record_session_to_profile
 
 
 MIX_RATE = 48000
@@ -290,10 +291,20 @@ def export_mp3(
     *,
     output_dir: Path | None = None,
     include_voice_only: bool = False,
-) -> tuple[Path, Path | None]:
-    """Export the finalized recording as high-quality MP3 inside ~/Music/Karaoke/Gravacoes."""
+    profile_name: str = "",
+) -> tuple[Path, Path | None, dict | None]:
+    """Export finalized MP3 into Perfis/<Nome>/Gravacoes (or Gravacoes/) and update vocal profile."""
     session = load_session(session_file)
-    dest = (output_dir or recordings_folder()).resolve()
+    effective_profile = (profile_name or str(session.get("profileName") or "")).strip()
+    if effective_profile:
+        effective_profile = sanitize_profile_name(effective_profile)
+
+    if output_dir is not None:
+        dest = output_dir.resolve()
+    elif effective_profile:
+        dest = ensure_profile_folders(effective_profile)["recordings"].resolve()
+    else:
+        dest = recordings_folder().resolve()
     dest.mkdir(parents=True, exist_ok=True)
 
     title = clean_title(str(session.get("title") or "Karaokê"), fallback="Karaokê")
@@ -324,7 +335,24 @@ def export_mp3(
         voice_path = _unique_mp3_path(dest, f"{base} - Voz")
         render_mix(session_file, voice_path, voice_opts, codec="mp3")
 
-    return mix_path, voice_path
+    updated_profile: dict | None = None
+    if effective_profile:
+        cached_analysis = session.get("analysis") if isinstance(session.get("analysis"), dict) else None
+        if cached_analysis and not cached_analysis.get("ok"):
+            cached_analysis = None
+        # Ensure detected latency reflects the user's chosen latency_ms before saving analysis.
+        session_copy = dict(session)
+        session_copy["detectedLatencyMs"] = options.latency_ms
+        if cached_analysis and cached_analysis.get("latencyMs") != options.latency_ms:
+            cached_analysis = None
+        _, updated_profile = record_session_to_profile(
+            effective_profile,
+            session_copy,
+            mp3_path=mix_path,
+            analysis=cached_analysis,
+        )
+
+    return mix_path, voice_path, updated_profile
 
 
 def discard_session(session_file: Path) -> None:

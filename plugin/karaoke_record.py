@@ -208,6 +208,7 @@ def _write_flac_from_array(samples: np.ndarray, output: Path, sample_rate: int =
 @dataclass
 class RecordingMetadata:
     song_title: str = "Karaokê"
+    profile_name: str = ""
     vocal_path: Path | None = None
     sync_offset: float | None = None
     sync_transposed: int = 0
@@ -436,6 +437,7 @@ class KaraokeRecorder:
             "version": 1,
             "createdAt": datetime.now().strftime("%Y-%m-%d %H-%M"),
             "title": title,
+            "profileName": self.metadata.profile_name.strip(),
             "duration": duration,
             "sampleRate": rate,
             "backingPath": str(backing_flac),

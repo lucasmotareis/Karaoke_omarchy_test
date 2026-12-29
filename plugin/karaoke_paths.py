@@ -1,4 +1,4 @@
-"""Dedicated folder layout and paired-stem discovery for the Omarchy karaoke plugin."""
+"""Dedicated folder layout, profile paths, and paired-stem discovery for the Omarchy karaoke plugin."""
 
 import json
 import os
@@ -40,6 +40,38 @@ def recordings_folder() -> Path:
     return karaoke_root() / "Gravacoes"
 
 
+def profiles_root() -> Path:
+    return karaoke_root() / "Perfis"
+
+
+def sanitize_profile_name(raw: str) -> str:
+    """Normalize a singer profile name so it is safe as a single directory component."""
+    cleaned = re.sub(r"[^\w \-]", "", raw.strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .-_")
+    if not cleaned or cleaned in {".", ".."}:
+        raise ValueError("Invalid profile name")
+    return cleaned[:40]
+
+
+def profile_paths(name: str) -> dict[str, Path]:
+    safe = sanitize_profile_name(name)
+    root = profiles_root() / safe
+    return {
+        "root": root,
+        "recordings": root / "Gravacoes",
+        "voices": root / "Vozes",
+        "analyses": root / "Analises",
+        "file": root / "profile.json",
+    }
+
+
+def ensure_profile_folders(name: str) -> dict[str, Path]:
+    paths = profile_paths(name)
+    for key in ("root", "recordings", "voices", "analyses"):
+        paths[key].mkdir(parents=True, exist_ok=True)
+    return paths
+
+
 def legacy_downloads_folder() -> Path:
     return _xdg_user_dir("DOWNLOAD", "Downloads")
 
@@ -54,6 +86,7 @@ def ensure_karaoke_folders() -> dict[str, Path]:
         "originals": originals_folder(),
         "guides": guides_folder(),
         "recordings": recordings_folder(),
+        "profiles": profiles_root(),
     }
     for folder in folders.values():
         folder.mkdir(parents=True, exist_ok=True)
@@ -74,6 +107,12 @@ def migraphx_cache_folder() -> Path:
 
 def recordings_temp_folder() -> Path:
     folder = cache_folder() / "recordings"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
+
+
+def clips_cache_folder() -> Path:
+    folder = cache_folder() / "clips"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return folder
 

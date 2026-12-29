@@ -142,6 +142,7 @@ def main() -> int:
     export_cmd = sub.add_parser("export")
     export_cmd.add_argument("--output-dir", type=Path)
     export_cmd.add_argument("--include-voice", action="store_true")
+    export_cmd.add_argument("--profile", default="")
     _add_mix_flags(export_cmd)
 
     cal_cmd = sub.add_parser("save-latency")
@@ -163,13 +164,19 @@ def main() -> int:
             render_mix(session_file, preview_file, _options_from_args(args), codec="flac")
             play_preview(preview_file, start_pos=max(0.0, float(args.start)))
         elif args.action == "export":
-            mix_path, voice_path = export_mp3(
+            mix_path, voice_path, updated_profile = export_mp3(
                 args.session.resolve(),
                 _options_from_args(args),
                 output_dir=args.output_dir,
                 include_voice_only=args.include_voice,
+                profile_name=args.profile,
             )
-            emit(saved=str(mix_path), savedVoice=str(voice_path) if voice_path else "")
+            emit(
+                saved=str(mix_path),
+                savedVoice=str(voice_path) if voice_path else "",
+                profileName=updated_profile["name"] if updated_profile else "",
+                profileSongsCount=updated_profile["songsCount"] if updated_profile else 0,
+            )
         elif args.action == "save-latency":
             save_mic_latency(args.latency_ms)
             emit(savedLatency=args.latency_ms)

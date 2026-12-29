@@ -20,6 +20,7 @@ from karaoke_guide_audio import (
 )
 from karaoke_mix import load_saved_mic_latency
 from karaoke_paths import ensure_karaoke_folders, guides_folder
+from karaoke_profiles import list_profiles, load_active_profile
 from karaoke_record import KaraokeRecorder, RecordingMetadata
 from karaoke_routes import audio_objects
 from karaoke_youtube_browser import WatchTrack, parse_cue, start_browser
@@ -281,6 +282,7 @@ def play_youtube(args: argparse.Namespace) -> None:
             default_latency_ms=load_saved_mic_latency(),
             metadata=RecordingMetadata(
                 song_title=_infer_song_title(args),
+                profile_name=args.profile,
                 vocal_path=vocal_path,
                 sync_offset=offset_val,
                 sync_transposed=args.sync_transposed,
@@ -349,6 +351,7 @@ def main() -> int:
     web_player.add_argument("--sync-map", type=Path)
     web_player.add_argument("--no-auto-sync", action="store_true")
     web_player.add_argument("--record", action="store_true")
+    web_player.add_argument("--profile", default="")
     web_player.add_argument("--song-title", default="")
     web_player.add_argument("--sync-offset", type=float, default=None)
     web_player.add_argument("--sync-transposed", type=int, default=0)
@@ -365,7 +368,12 @@ def main() -> int:
                 ensure_karaoke_folders()
             except OSError:
                 pass
-            emit(devices=headphones(audio_objects("sinks")), guidesFolder=str(guides_folder()))
+            emit(
+                devices=headphones(audio_objects("sinks")),
+                guidesFolder=str(guides_folder()),
+                profiles=list_profiles(),
+                activeProfile=load_active_profile(),
+            )
         elif args.action == "save-delay":
             save_headset_delay(args.headset, args.delay)
             emit(saved=True)
