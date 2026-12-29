@@ -1,0 +1,6 @@
+{
+  "name": "karaoke-coach",
+  "description": "Local MCP server and vocal coaching skill for analyzing Omarchy karaoke singer profiles, pitch accuracy against guide vocals, vocal range, and tailored song recommendations.",
+  "author": "lucasmotareis",
+  "repository": "https://github.com/lucasmotareis/Karaoke_omarchy_test"
+}

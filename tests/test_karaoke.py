@@ -22,6 +22,7 @@ PLUGIN = REPO / "plugin"
 MODELS = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "omarchy/voz-guia/models"
 
 sys.path.insert(0, str(PLUGIN))
+from karaoke_coach import analyze_recording_files, midi_to_hz
 from karaoke_mdx import (
     MdxModelParams,
     _demix_array_with_session,
@@ -45,13 +46,15 @@ from karaoke_paths import (
     find_paired_instrumental,
     guides_folder,
     originals_folder,
+    profile_paths,
     recordings_folder,
 )
+from karaoke_profiles import create_profile, get_profile, list_profiles, record_session_to_profile, save_ai_feedback
 from karaoke_record import KaraokeRecorder, RecordingMetadata, estimate_mic_latency_ms
 
 
 def test_python_compile_and_i18n() -> None:
-    for py_file in sorted(PLUGIN.glob("*.py")):
+    for py_file in sorted(list(PLUGIN.glob("*.py")) + list((REPO / "mcp").glob("*.py"))):
         py_compile.compile(str(py_file), doraise=True)
 
     pt = json.loads((PLUGIN / "i18n/pt.json").read_text(encoding="utf-8"))
@@ -83,7 +86,7 @@ def test_karaoke_folders_and_paired_stem(folder: Path) -> None:
         assert originals_folder().is_dir() and originals_folder().name == "Originais"
         assert guides_folder().is_dir() and guides_folder().name == "Voz-guia"
         assert recordings_folder().is_dir() and recordings_folder().name == "Gravacoes"
-        assert set(folders.keys()) == {"root", "originals", "guides", "recordings"}
+        assert set(folders.keys()) == {"root", "originals", "guides", "recordings", "profiles"}
 
         v1 = guides_folder() / "Song A - Voz-guia.flac"
         i1 = guides_folder() / "Song A - Instrumental.flac"
@@ -320,6 +323,156 @@ def test_live_pipewire_recording_and_mp3_mix(folder: Path) -> None:
         subprocess.run(["pactl", "unload-module", m2], check=False)
 
 
+def _synth_melody_wav(path: Path, notes_midis: list[int], *, dur_each: float = 0.6, sr: int = 16000, cents_offset: float = 0.0) -> None:
+    chunks = []
+    for m in notes_midis:
+        n = int(round(dur_each * sr))
+        t = np.arange(n, dtype=np.float32) / sr
+        f = midi_to_hz(m + cents_offset / 100.0)
+        # Harmonic-rich voice-like waveform (f0 + 2*f0 + 3*f0)
+        env = np.minimum(1.0, np.minimum(t / 0.03, (dur_each - t) / 0.03))
+        sig = env * (0.45 * np.sin(2 * np.pi * f * t) + 0.30 * np.sin(4 * np.pi * f * t) + 0.15 * np.sin(6 * np.pi * f * t))
+        chunks.append(sig.astype(np.float32))
+    full = np.concatenate(chunks)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes((np.clip(full, -1.0, 1.0) * 32767).astype("<i2").tobytes())
+
+
+def test_vocal_coach_profiles_and_mcp(folder: Path) -> None:
+    old_kdir = os.environ.get("OMARCHY_KARAOKE_DIR")
+    old_cfg = os.environ.get("XDG_CONFIG_HOME")
+    os.environ["OMARCHY_KARAOKE_DIR"] = str(folder / "Karaoke")
+    os.environ["XDG_CONFIG_HOME"] = str(folder / "cfg")
+    try:
+        # 1. Baritone in-tune vs guide + Soprano 1-octave-up invariance
+        baritone_notes = [48, 50, 52, 53, 55, 57, 55, 52]  # C3..A3 (median ~E3)
+        soprano_notes = [m + 12 for m in [55, 57, 60, 62, 64, 67, 64, 60]]  # G4..G5
+
+        guide_bar = folder / "guide_bar.wav"
+        voice_bar_good = folder / "voice_bar_good.wav"
+        voice_bar_off = folder / "voice_bar_off.wav"
+        voice_oct_up = folder / "voice_oct_up.wav"
+        voice_soprano = folder / "voice_soprano.wav"
+
+        _synth_melody_wav(guide_bar, baritone_notes)
+        _synth_melody_wav(voice_bar_good, baritone_notes, cents_offset=8.0)
+        _synth_melody_wav(voice_bar_off, baritone_notes, cents_offset=95.0)
+        _synth_melody_wav(voice_oct_up, [m + 12 for m in baritone_notes], cents_offset=-5.0)
+        _synth_melody_wav(voice_soprano, soprano_notes)
+
+        res_good = analyze_recording_files(
+            voice_bar_good, vocal_guide_path=guide_bar, latency_ms=0, original_start_sec=0.0, song_title="Baritone Test",
+        )
+        assert res_good["ok"] and res_good["scoreMode"] == "guide", res_good
+        assert res_good["score"] >= 92.0, res_good
+        assert res_good["voiceType"]["code"] == "baritone", res_good["voiceType"]
+        assert res_good["guideComparison"]["octaveShift"] == 0
+
+        res_off = analyze_recording_files(
+            voice_bar_off, vocal_guide_path=guide_bar, latency_ms=0, original_start_sec=0.0, song_title="Off Pitch",
+        )
+        assert res_off["ok"] and res_off["score"] < 45.0, res_off
+
+        res_oct = analyze_recording_files(
+            voice_oct_up, vocal_guide_path=guide_bar, latency_ms=0, original_start_sec=0.0, song_title="Octave Up",
+        )
+        assert res_oct["ok"] and res_oct["guideComparison"]["octaveShift"] == 1 and res_oct["score"] >= 92.0, res_oct
+
+        res_sop = analyze_recording_files(voice_soprano, latency_ms=0, song_title="Soprano Test")
+        assert res_sop["ok"] and res_sop["voiceType"]["code"] == "soprano", res_sop["voiceType"]
+
+        # 2. Multi-profile CRUD + cumulative aggregation + offline catalog recommendations
+        create_profile("Lucas")
+        create_profile("Esther")
+        create_profile("Kamilla")
+        names = [p["name"] for p in list_profiles()]
+        assert names == ["Esther", "Kamilla", "Lucas"], names
+
+        session_stub = {
+            "title": "Baritone Test",
+            "createdAt": "2026-12-29 11-40",
+            "voicePath": str(voice_bar_good),
+            "vocalGuidePath": str(guide_bar),
+            "detectedLatencyMs": 0,
+            "originalStartSec": 0.0,
+        }
+        rec_saved, prof_lucas = record_session_to_profile("Lucas", session_stub, analysis=res_good)
+        assert prof_lucas["songsCount"] == 1
+        assert prof_lucas["voiceType"]["code"] == "baritone"
+        assert len(prof_lucas["offlineRecommendations"]) >= 5
+        assert Path(rec_saved["voiceFlacPath"]).is_file()
+
+        record_session_to_profile("Esther", {
+            "title": "Soprano Test",
+            "createdAt": "2026-12-29 11-41",
+            "voicePath": str(voice_soprano),
+            "detectedLatencyMs": 0,
+        }, analysis=res_sop)
+        prof_esther = get_profile("Esther")
+        assert prof_esther["voiceType"]["code"] == "soprano"
+        assert len(prof_esther["offlineRecommendations"]) >= 5
+
+        # 3. End-to-end Stdio MCP JSON-RPC 2.0 test!
+        mcp_script = REPO / "mcp/karaoke_mcp.py"
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_profiles", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "analyze_recording", "arguments": {"profile": "Lucas"}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "prepare_listen_clips", "arguments": {"profile": "Lucas"}}},
+            {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
+                "name": "save_feedback",
+                "arguments": {
+                    "profile": "Lucas",
+                    "summary": "Timbre quente de barítono com ótima afinação.",
+                    "voice_type_note": "Barítono lírico (C3–A3)",
+                    "strengths": ["Graves encorpados"],
+                    "tips": ["Abrir mais nos agudos"],
+                    "recommended_songs": [{"title": "Epitáfio", "artist": "Titãs", "reason": "Encaixa na zona de ouro"}],
+                },
+            }},
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "get_profile", "arguments": {"name": "Lucas", "lang": "pt"}}},
+        ]
+        stdin_blob = "\n".join(json.dumps(r) for r in requests) + "\n"
+        mcp_env = dict(os.environ, KARAOKE_PLUGIN_DIR=str(PLUGIN))
+        proc = subprocess.run(
+            [sys.executable, "-B", str(mcp_script)],
+            input=stdin_blob,
+            capture_output=True,
+            text=True,
+            env=mcp_env,
+            timeout=30,
+            check=True,
+        )
+        responses = {msg["id"]: msg for msg in (json.loads(line) for line in proc.stdout.splitlines() if line.strip())}
+        assert set(responses.keys()) == {1, 2, 3, 4, 5, 6, 7}, responses.keys()
+        assert responses[1]["result"]["serverInfo"]["name"] == "karaoke-coach"
+        tool_names = [t["name"] for t in responses[2]["result"]["tools"]]
+        assert {"list_profiles", "create_profile", "get_profile", "list_recordings", "analyze_recording", "prepare_listen_clips", "save_feedback"} <= set(tool_names)
+
+        clips_payload = json.loads(responses[5]["result"]["content"][0]["text"])
+        assert clips_payload["clips"] and Path(clips_payload["clips"][0]["path"]).is_file()
+        # Clean up test clip from user cache
+        for c in clips_payload["clips"]:
+            Path(c["path"]).unlink(missing_ok=True)
+
+        prof_after = json.loads(responses[7]["result"]["content"][0]["text"])["profile"]
+        assert prof_after["aiFeedback"]["summary"].startswith("Timbre quente")
+        assert all(r["lang"] == "pt" for r in prof_after["offlineRecommendations"])
+        print("DSP vocal coach (baritone/soprano/octave), multi-profile store, catalog ranking, and Stdio MCP JSON-RPC 2.0 verified!", flush=True)
+    finally:
+        if old_kdir is None:
+            os.environ.pop("OMARCHY_KARAOKE_DIR", None)
+        else:
+            os.environ["OMARCHY_KARAOKE_DIR"] = old_kdir
+        if old_cfg is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = old_cfg
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="karaoke-test-") as tmp:
         root = Path(tmp)
@@ -327,5 +480,6 @@ if __name__ == "__main__":
         test_karaoke_folders_and_paired_stem(root)
         test_mdx_math_and_fixed_batch()
         test_mic_latency_calibration()
+        test_vocal_coach_profiles_and_mcp(root)
         test_live_pipewire_recording_and_mp3_mix(root)
         print("ALL TESTS PASSED!", flush=True)
