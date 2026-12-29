@@ -19,6 +19,7 @@ from scipy import signal
 from karaoke_download import YT_DLP, https_url, parse_metadata, terminate_group
 from karaoke_guide_audio import GuideError
 from karaoke_media import probe_audio
+from karaoke_paths import legacy_downloads_folder, originals_folder
 from karaoke_youtube_browser import WatchTrack
 
 
@@ -71,13 +72,7 @@ def sync_cache_folder() -> Path:
 
 
 def downloads_folder() -> Path:
-    try:
-        downloads = subprocess.check_output(
-            ["/usr/bin/xdg-user-dir", "DOWNLOAD"], text=True, stderr=subprocess.DEVNULL, timeout=3,
-        ).strip()
-    except (OSError, subprocess.SubprocessError):
-        downloads = ""
-    return Path(downloads) if downloads and Path(downloads) != Path.home() else Path.home() / "Downloads"
+    return originals_folder()
 
 
 def prune_cache(folder: Path, limit: int = MAX_CACHE_FILES) -> None:
@@ -150,7 +145,7 @@ def resolve_comparison_audio(path: Path, *, search_dirs: tuple[Path, ...] | None
         base_title = match.group(1)
         id_match = re.search(r"_([A-Za-z0-9_-]{11})_", base_title)
         video_id = id_match.group(1) if id_match else ""
-        folders = search_dirs if search_dirs is not None else (downloads_folder(),)
+        folders = search_dirs if search_dirs is not None else (originals_folder(), legacy_downloads_folder())
         for folder in folders:
             if not folder.is_dir():
                 continue
@@ -383,6 +378,52 @@ def parabolic_peak(values: np.ndarray, index: int) -> float:
         return float(index)
     delta = 0.5 * (left - right) / denom
     return float(index) + max(-0.5, min(0.5, delta))
+
+
+def global_onset_ncc(
+    onset_a: np.ndarray,
+    onset_b: np.ndarray,
+    *,
+    min_overlap: int = 40,
+) -> tuple[np.ndarray, np.ndarray, float, int, float]:
+    """Compute global 3-band onset cross-correlation at coarse resolution (DT_COARSE).
+
+    For repetitive 2-chord songs (e.g. Arctic Monkeys - 505), harmonic chroma NCC is
+    periodic and depresses the chroma z-score, while global rhythmic/dynamic onset
+    correlation remains sharply peaked at the unique true alignment.
+    """
+    stride = max(1, HOP_COARSE // HOP_FINE)
+    na_c = onset_a.shape[1] // stride
+    nb_c = onset_b.shape[1] // stride
+    if na_c < 20 or nb_c < 20:
+        empty = np.zeros(0, dtype=np.float64)
+        return empty, np.zeros(0, dtype=bool), 0.0, 0, 0.0
+
+    oa = onset_a[:, :na_c * stride].reshape(onset_a.shape[0], na_c, stride).mean(axis=2)
+    ob = onset_b[:, :nb_c * stride].reshape(onset_b.shape[0], nb_c, stride).mean(axis=2)
+    for row in range(oa.shape[0]):
+        sa = float(np.std(oa[row]))
+        oa[row] = (oa[row] - float(np.mean(oa[row]))) / sa if sa > 1e-8 else 0.0
+        sb = float(np.std(ob[row]))
+        ob[row] = (ob[row] - float(np.mean(ob[row]))) / sb if sb > 1e-8 else 0.0
+
+    dot = np.zeros(na_c + nb_c - 1, dtype=np.float64)
+    for band in range(oa.shape[0]):
+        dot += signal.correlate(ob[band], oa[band], mode="full", method="fft")
+    overlap = signal.correlate(np.ones(nb_c, dtype=np.float64), np.ones(na_c, dtype=np.float64), mode="full", method="fft")
+    valid = overlap >= min_overlap
+    if not np.any(valid):
+        return np.zeros_like(dot), valid, 0.0, 0, 0.0
+
+    curve = np.where(valid, dot / np.maximum(3.0 * overlap, 1.0), -1.0)
+    valid_vals = curve[valid]
+    med = float(np.median(valid_vals))
+    mad = float(np.median(np.abs(valid_vals - med)))
+    sigma = max(1.4826 * mad, float(np.std(valid_vals)) * 0.25, 1e-6)
+    best_idx = int(np.argmax(curve))
+    peak = float(curve[best_idx])
+    zscore = (peak - med) / sigma
+    return curve, valid, zscore, best_idx, (best_idx - (na_c - 1)) * DT_COARSE
 
 
 def refine_lag_fine(
@@ -675,20 +716,43 @@ def align_signals(backing: np.ndarray, original: np.ndarray, *, used_source: boo
 
     onset_a = extract_multiband_onset(backing)
     onset_b = extract_multiband_onset(original)
+    onset_curve, onset_valid, onset_z, onset_best_idx, onset_best_offset = global_onset_ncc(
+        onset_a, onset_b, min_overlap=min_overlap,
+    )
+    onset_na = onset_a.shape[1] // max(1, HOP_COARSE // HOP_FINE)
 
     # Keep fine onset refinement strictly inside +/-0.09s (< half a musical beat)
     # so cover karaokes never jump onto an adjacent drum hit while identical masters
     # still lock to ~5ms precision.
     na = chroma_a.shape[1]
-    scored_candidates: list[tuple[float, float, float, float]] = []
-    for idx, coarse_val in candidates[:3]:
+    candidate_list = list(candidates[:5])
+    if onset_curve.size and onset_z >= 4.5 and float(onset_curve[onset_best_idx]) >= 0.18:
+        # Also test the global onset peak directly so periodic 2-chord songs never lock
+        # onto a 1-bar harmonic alias instead of the true dynamic/rhythmic alignment.
+        chroma_idx = round(onset_best_offset / DT_COARSE) + (na - 1)
+        if 0 <= chroma_idx < len(best_ncc) and valid_mask[chroma_idx]:
+            if all(abs(chroma_idx - prev_idx) >= int(1.0 / DT_COARSE) for prev_idx, _ in candidate_list):
+                candidate_list.append((chroma_idx, float(best_ncc[chroma_idx])))
+
+    scored_candidates: list[tuple[float, float, float, float, float, float]] = []
+    for idx, coarse_val in candidate_list:
         coarse_offset = (idx - (na - 1)) * DT_COARSE
         refined_offset, fine_val = refine_lag_fine(onset_a, onset_b, coarse_offset, window_sec=0.09)
-        combined = coarse_val + 0.25 * max(0.0, fine_val)
-        scored_candidates.append((combined, refined_offset, coarse_val, fine_val))
+        cand_onset_z = 0.0
+        cand_onset_val = 0.0
+        if onset_curve.size:
+            oi = round(refined_offset / DT_COARSE) + (onset_na - 1)
+            lo_o = max(0, oi - 3)
+            hi_o = min(len(onset_curve) - 1, oi + 3)
+            if lo_o <= hi_o and np.any(onset_valid[lo_o:hi_o + 1]):
+                cand_onset_val = float(np.max(onset_curve[lo_o:hi_o + 1]))
+                if onset_z > 0 and onset_curve[onset_best_idx] > 0:
+                    cand_onset_z = onset_z * max(0.0, cand_onset_val / float(onset_curve[onset_best_idx]))
+        combined = coarse_val + 0.25 * max(0.0, fine_val) + 0.35 * max(0.0, cand_onset_val)
+        scored_candidates.append((combined, refined_offset, coarse_val, fine_val, cand_onset_z, cand_onset_val))
 
     scored_candidates.sort(key=lambda item: item[0], reverse=True)
-    _, anchor_offset, best_coarse, _ = scored_candidates[0]
+    _, anchor_offset, best_coarse, _, best_onset_z, best_onset_val = scored_candidates[0]
 
     sync_map, tempo_drift, drift_seconds, agreeing = track_sync_curve(
         chroma_a, active_a, chroma_b, active_b, anchor_offset, best_shift,
@@ -708,9 +772,14 @@ def align_signals(backing: np.ndarray, original: np.ndarray, *, used_source: boo
         start_offset = anchor_offset
 
     min_z = 6.5 if best_shift != 0 else 5.5
+    onset_backed = (
+        (best_onset_z >= 5.0 and best_onset_val >= 0.22 and best_coarse >= 0.25 and (agreeing >= 3 or tempo_drift))
+        or (best_onset_z >= 7.5 and best_coarse >= 0.20 and (agreeing >= 2 or tempo_drift))
+    )
     confident = (
         (zscore >= min_z and best_coarse >= 0.16 and (agreeing >= 2 or tempo_drift))
         or (zscore >= max(min_z + 1.5, 7.5) and best_coarse >= 0.14 and dominance >= 1.40)
+        or onset_backed
     )
     if not confident:
         raise GuideError("guide.sync-mismatch")
