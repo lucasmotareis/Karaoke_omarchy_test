@@ -1,0 +1,5 @@
+# Install into the isolated separator environment with uv pip --torch-backend=cpu.
+audio-separator[cpu]==0.49.1
+# Audio Separator imports this directly with current librosa versions.
+audioread==3.1.0
+requests==2.34.2
