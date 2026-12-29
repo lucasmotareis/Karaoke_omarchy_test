@@ -122,8 +122,14 @@ def change_return(route: ReturnRoute, *, ensure_on: bool = False) -> str:
     if sink is None:
         return route.unavailable
     port = route.port or sink["active_port"]
-    if not any(
-        candidate["name"] == port and candidate["availability"] == "available"
+    if route.require_port_available:
+        if not any(
+            candidate["name"] == port and candidate["availability"] == "available"
+            for candidate in sink["ports"]
+        ):
+            return route.unavailable
+    elif port and sink["ports"] and not any(
+        candidate["name"] == port and candidate["availability"] != "not available"
         for candidate in sink["ports"]
     ):
         return route.unavailable

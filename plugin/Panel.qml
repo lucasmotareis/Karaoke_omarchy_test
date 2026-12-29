@@ -22,6 +22,14 @@ Panel {
     fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
   }
 
+  KaraokeReturn {
+    id: karaokeFifineReturn
+    route: "fifine"
+    panelOpen: root.opened
+    foreground: root.barForeground
+    fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+  }
+
   KaraokeGuide {
     id: karaokeGuide
     foreground: root.barForeground
@@ -897,8 +905,13 @@ Panel {
             }
             Loader {
               width: (parent.width - parent.spacing) / 2
-              sourceComponent: karaokeGuide.control
+              sourceComponent: karaokeFifineReturn.control
             }
+          }
+
+          Loader {
+            width: parent.width
+            sourceComponent: karaokeGuide.control
           }
 
           // ---- Output devices ----

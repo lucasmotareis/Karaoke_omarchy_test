@@ -51,6 +51,7 @@ from karaoke_paths import (
 )
 from karaoke_profiles import create_profile, get_profile, list_profiles, record_session_to_profile, save_ai_feedback
 from karaoke_record import KaraokeRecorder, RecordingMetadata, estimate_mic_latency_ms
+from karaoke_routes import ROUTES
 
 
 def test_python_compile_and_i18n() -> None:
@@ -74,8 +75,19 @@ def test_python_compile_and_i18n() -> None:
 
     panel = (PLUGIN / "Panel.qml").read_text(encoding="utf-8")
     assert "karaokeReturn.control" not in panel
+    assert "karaokeLineReturn.control" in panel
+    assert "karaokeFifineReturn.control" in panel
+    assert "karaokeGuide.control" in panel
     assert 'name.startsWith("input.karaoke-voice-guide-")' in panel
-    print("Python compilation, i18n parity, QML key coverage, and Panel.qml checks passed.", flush=True)
+
+    assert "fifine" in ROUTES
+    assert ROUTES["fifine"].select_output is True
+    assert ROUTES["fifine"].require_port_available is False
+    for key in ("fifine-on", "fifine-off", "no-fifine"):
+        assert key in pt and key in en
+    karaoke_return = (PLUGIN / "KaraokeReturn.qml").read_text(encoding="utf-8")
+    assert '"no-fifine"' in karaoke_return
+    print("Python compilation, i18n parity, QML key coverage, routes, and Panel.qml checks passed.", flush=True)
 
 
 def test_karaoke_folders_and_paired_stem(folder: Path) -> None:

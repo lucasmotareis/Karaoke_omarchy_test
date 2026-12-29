@@ -4,7 +4,7 @@ Plugin de áudio personalizado para o **Omarchy (Quickshell / PipeWire)** focado
 
 ## Funcionalidades
 
-- **Retorno de microfone de baixa latência (`Karaokê LINE`)**: envia o microfone USB (Fifine) para a saída de linha via PipeWire `module-loopback` (`256/48000`).
+- **Retorno de microfone de baixa latência (`Karaokê LINE` e `Karaokê Fone`)**: envia o microfone USB (Fifine) para a saída de linha (caixa de som) ou direto para o fone com fio conectado no P2 do próprio Fifine via PipeWire `module-loopback` (`256/48000`, ~5 ms de latência, sem depender da voz-guia).
 - **Voz-guia no fone Bluetooth com auto-sincronização**:
   - Reproduz o vídeo de karaokê do YouTube na caixa de som e a voz-guia no fone Bluetooth em sessões Chromium/PipeWire isoladas.
   - Alinhamento automático multi-estágio (cromagrama + curva Viterbi + correlação global de *onsets* para músicas de acordes repetitivos como *Arctic Monkeys — 505*), com compensação Bluetooth salva por fone.

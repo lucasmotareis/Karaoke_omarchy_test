@@ -14,7 +14,7 @@ Scope {
   property bool loopbackActive: false
   property string requestedAction: "status"
   property string errorKey: ""
-  readonly property string labelKey: (route === "line" ? "line-" : "") + (loopbackActive ? "on" : "off")
+  readonly property string labelKey: (route === "hdmi" ? "" : route + "-") + (loopbackActive ? "on" : "off")
   readonly property string scriptPath: decodeURIComponent(
     String(Qt.resolvedUrl("karaoke-hdmi.py")).replace(/^file:\/\//, ""))
 
@@ -41,7 +41,7 @@ Scope {
       const result = response.text.trim()
       if (exitCode === 0 && (result === "on" || result === "off")) {
         microphoneReturn.loopbackActive = result === "on"
-      } else if (["no-hdmi", "no-line", "no-mic", "mic-muted"].includes(result)) {
+      } else if (["no-hdmi", "no-line", "no-fifine", "no-mic", "mic-muted"].includes(result)) {
         microphoneReturn.errorKey = result
       } else {
         microphoneReturn.errorKey = "audio-error"

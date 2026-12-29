@@ -16,6 +16,7 @@ class ReturnRoute:
     unavailable: str
     port: str | None = None
     select_output: bool = False
+    require_port_available: bool = True
 
 
 ROUTES = {
@@ -32,6 +33,14 @@ ROUTES = {
         unavailable="no-line",
         port="analog-output-lineout",
         select_output=True,
+    ),
+    "fifine": ReturnRoute(
+        sink="alsa_output.usb-MV-SILICON_fifine_Microphone_20190808-00.analog-stereo",
+        label="Karaoke-Fifine",
+        volume="60%",
+        unavailable="no-fifine",
+        select_output=True,
+        require_port_available=False,
     ),
 }
 
