@@ -14,8 +14,9 @@ Plugin de áudio personalizado para o **Omarchy (Quickshell / PipeWire)** focado
 - **Gravação sincronizada da voz cantada + Revisão e Exportação MP3**:
   - Captura limpa em 3 canais no mesmo relógio PipeWire (`FL, FR` da melodia do YouTube sem o retorno do microfone + `FC` do microfone Fifine) + detecção automática de latência da sala em ms.
   - Janela de revisão (`KaraokeRecordingWindow.qml`) para ouvir em **Voz + Melodia**, **Só minha voz** ou **Com voz-guia**, ver o feedback DSP da música na hora e exportar em **MP3**.
-- **Perfis vocais + Feedback offline (`KaraokeProfileWindow.qml`)**:
+- **Perfis vocais + Teste vocal guiado + Feedback offline (`KaraokeProfileWindow.qml`)**:
   - Crie perfis individuais (`Lucas`, `Esther`, `Kamilla`…) direto na janela **Voz-guia**.
+  - **Teste vocal guiado em 3 passos (~35 s)** para quem ainda não gravou nenhuma música: mede ao vivo o tom natural (*casa da voz*), a nota mais grave confortável e a nota mais aguda confortável (com filtro de estabilidade de 0,5 s, barra visual `C2–C6` e nota de referência sintetizada opcional), liberando classificação vocal inicial e recomendações do catálogo na hora.
   - Motor DSP local (`karaoke_coach.py`, `C2–C6`) calcula pontuação nota-a-nota comparando com a `Voz-guia.flac` (com detecção automática de oitava), estima extensão, zona de ouro e classificação vocal cumulativa, e sugere músicas de um catálogo curado (PT/EN).
 - **Servidor MCP `karaoke-coach` + Skill para o Antigravity (`mcp/`)**:
   - Servidor MCP Stdio JSON-RPC 2.0 puro em Python (zero dependências externas extras).

@@ -17,6 +17,7 @@ class ReturnRoute:
     port: str | None = None
     select_output: bool = False
     require_port_available: bool = True
+    min_sink_volume: int | None = None
 
 
 ROUTES = {
@@ -41,6 +42,7 @@ ROUTES = {
         unavailable="no-fifine",
         select_output=True,
         require_port_available=False,
+        min_sink_volume=85,
     ),
 }
 

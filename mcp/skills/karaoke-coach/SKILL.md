@@ -21,7 +21,7 @@ When the user asks to analyze a singer's voice, evaluate a karaoke recording, or
      - `guideComparison` (`octaveShift`, `biasCents`, `bestMoments`, `focusMoments`)
 
 3. **Listen directly to the singer's voice**:
-   - Call `prepare_listen_clips` to export 1–2 clean 45-second MP3 clips (verse + climax) into `~/.cache/omarchy/voz-guia/clips/`.
+   - Call `prepare_listen_clips` to export 1–2 clean 45-second MP3 clips (verse + climax) into `~/.cache/omarchy/voz-guia/clips/` (if the singer has only completed the 3-step vocal baseline test and no full songs yet, `prepare_listen_clips` automatically exports the vocal test audio).
    - Use `read_file` on the returned MP3 clip path(s) to actually hear the singer's tone color, projection, breath control, phrasing, and register transitions (*passaggio*) — never rely solely on numbers when audio clips are available!
 
 4. **Give clear, honest, encouraging feedback**:

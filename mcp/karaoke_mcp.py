@@ -214,6 +214,21 @@ def _handle_list_recordings(args: dict) -> dict:
                 })
         out["profile"] = safe
         out["savedRecordings"] = saved
+        if paths["file"].is_file():
+            try:
+                pdata = json.loads(paths["file"].read_text(encoding="utf-8"))
+                vt = pdata.get("vocalTest")
+                if isinstance(vt, dict) and vt.get("ok"):
+                    out["vocalTest"] = {
+                        "createdAt": vt.get("createdAt") or "",
+                        "lowestNote": vt.get("lowestNote") or "",
+                        "highestNote": vt.get("highestNote") or "",
+                        "medianNote": vt.get("medianNote") or "",
+                        "voiceType": vt.get("voiceType"),
+                        "hasVoiceFlac": bool(vt.get("voiceFlacPath") and Path(vt["voiceFlacPath"]).is_file()),
+                    }
+            except (OSError, ValueError):
+                pass
 
     if include_cache:
         cached: list[dict] = []
@@ -268,7 +283,13 @@ def _handle_analyze_recording(args: dict) -> dict:
     if not profile:
         raise ValueError("Provide either 'profile' or 'session_path'")
 
-    afile, data = _resolve_profile_recording(profile, recording_id)
+    try:
+        afile, data = _resolve_profile_recording(profile, recording_id)
+    except FileNotFoundError:
+        prof = get_profile(profile)
+        if not recording_id and isinstance(prof.get("vocalTest"), dict) and prof["vocalTest"].get("ok"):
+            return {"vocalTest": prof["vocalTest"], "profile": prof}
+        raise
     voice_flac = Path(data.get("voiceFlacPath") or "")
     if not data.get("ok") and voice_flac.is_file():
         guide = Path(data["vocalGuidePath"]) if data.get("vocalGuidePath") else None
@@ -301,12 +322,27 @@ def _handle_prepare_listen_clips(args: dict) -> dict:
     else:
         if not profile:
             raise ValueError("Provide either 'profile' or 'session_path'")
-        _, data = _resolve_profile_recording(profile, recording_id)
-        voice_path = Path(data.get("voiceFlacPath") or "")
-        if not voice_path.is_file():
-            raise FileNotFoundError("Clean voice FLAC is not available for this recording")
-        slug = clean_title(f"{profile}-{data.get('id') or 'latest'}", fallback="clip")[:48]
-        title = str(data.get("songTitle") or "Karaokê")
+        use_vocal_test = recording_id.lower() in ("vocal-test", "teste-vocal", "baseline")
+        if not use_vocal_test:
+            try:
+                _, data = _resolve_profile_recording(profile, recording_id)
+                voice_path = Path(data.get("voiceFlacPath") or "")
+                if not voice_path.is_file():
+                    raise FileNotFoundError("Clean voice FLAC is not available for this recording")
+                slug = clean_title(f"{profile}-{data.get('id') or 'latest'}", fallback="clip")[:48]
+                title = str(data.get("songTitle") or "Karaokê")
+            except FileNotFoundError:
+                if recording_id:
+                    raise
+                use_vocal_test = True
+        if use_vocal_test:
+            prof = get_profile(profile)
+            vt = prof.get("vocalTest")
+            if not isinstance(vt, dict) or not vt.get("voiceFlacPath") or not Path(vt["voiceFlacPath"]).is_file():
+                raise FileNotFoundError(f"No recordings or vocal test audio found for profile '{profile}'")
+            voice_path = Path(vt["voiceFlacPath"])
+            slug = clean_title(f"{profile}-vocal-test", fallback="clip")[:48]
+            title = "Teste vocal"
 
     clips = create_listen_clips(voice_path, slug=slug, clip_seconds=clip_seconds)
     return {"songTitle": title, "clips": clips}

@@ -73,6 +73,7 @@ def _empty_profile(name: str) -> dict:
         "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "songsCount": 0,
         "averageScore": None,
+        "rangeSource": "none",
         "lowestMidi": None,
         "lowestNote": "",
         "highestMidi": None,
@@ -86,6 +87,7 @@ def _empty_profile(name: str) -> dict:
         "medianHz": None,
         "voiceType": None,
         "timbre": {},
+        "vocalTest": None,
         "history": [],
         "offlineRecommendations": [],
         "aiFeedback": None,
@@ -122,6 +124,8 @@ def list_profiles() -> list[dict]:
             "name": entry.name,
             "songsCount": int(data.get("songsCount") or 0),
             "averageScore": data.get("averageScore"),
+            "rangeSource": data.get("rangeSource") or ("songs" if data.get("songsCount") else ("vocal_test" if data.get("vocalTest") else "none")),
+            "hasVocalTest": bool(data.get("vocalTest")),
             "voiceType": data.get("voiceType"),
             "lowestNote": data.get("lowestNote") or "",
             "highestNote": data.get("highestNote") or "",
@@ -178,7 +182,11 @@ def _fit_score_for_shift(
 
 
 def recommend_songs_for_profile(profile: dict, *, lang: str = "all", limit: int = 12) -> list[dict]:
-    if not profile.get("songsCount") or profile.get("medianMidi") is None:
+    if (
+        profile.get("medianMidi") is None
+        or profile.get("lowestMidi") is None
+        or profile.get("highestMidi") is None
+    ):
         return []
     u_min = int(profile["lowestMidi"])
     u_max = int(profile["highestMidi"])
@@ -260,10 +268,32 @@ def recompute_profile(name: str) -> dict:
         except (OSError, ValueError):
             continue
 
+    raw_test = existing.get("vocalTest")
+    vocal_test = raw_test if isinstance(raw_test, dict) and raw_test.get("ok") else None
+
     if not analyses:
         profile = _empty_profile(safe)
         profile["createdAt"] = existing.get("createdAt") or profile["createdAt"]
         profile["aiFeedback"] = existing.get("aiFeedback")
+        if vocal_test is not None:
+            profile.update({
+                "rangeSource": "vocal_test",
+                "lowestMidi": int(vocal_test["lowestMidi"]),
+                "lowestNote": str(vocal_test["lowestNote"]),
+                "highestMidi": int(vocal_test["highestMidi"]),
+                "highestNote": str(vocal_test["highestNote"]),
+                "comfortLowMidi": float(vocal_test["comfortLowMidi"]),
+                "comfortLowNote": str(vocal_test["comfortLowNote"]),
+                "comfortHighMidi": float(vocal_test["comfortHighMidi"]),
+                "comfortHighNote": str(vocal_test["comfortHighNote"]),
+                "medianMidi": float(vocal_test["medianMidi"]),
+                "medianNote": str(vocal_test["medianNote"]),
+                "medianHz": float(vocal_test["medianHz"]),
+                "voiceType": vocal_test.get("voiceType"),
+                "timbre": vocal_test.get("timbre") or {},
+                "vocalTest": vocal_test,
+            })
+            profile["offlineRecommendations"] = recommend_songs_for_profile(profile, lang="all", limit=16)
         _write_json(paths["file"], profile)
         return profile
 
@@ -320,6 +350,15 @@ def recompute_profile(name: str) -> dict:
         verified = midis_sorted
     low_midi = verified[0]
     high_midi = verified[-1]
+    range_source = "songs"
+    if vocal_test is not None and len(analyses) == 1:
+        vt_lo = int(vocal_test["lowestMidi"])
+        vt_hi = int(vocal_test["highestMidi"])
+        if vt_lo >= int(round(p10 - 12.0)):
+            low_midi = min(low_midi, vt_lo)
+        if vt_hi <= int(round(p90 + 12.0)):
+            high_midi = max(high_midi, vt_hi)
+        range_source = "songs+vocal_test"
 
     avg_centroid = round(float(np.median(centroids)), 1) if centroids else 1400.0
     avg_h1h2 = round(float(np.median(h1h2s)), 1) if h1h2s else 0.0
@@ -336,6 +375,7 @@ def recompute_profile(name: str) -> dict:
         "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "songsCount": len(analyses),
         "averageScore": round(float(np.mean(scores)), 1) if scores else None,
+        "rangeSource": range_source,
         "lowestMidi": low_midi,
         "lowestNote": midi_to_name(low_midi),
         "highestMidi": high_midi,
@@ -352,6 +392,7 @@ def recompute_profile(name: str) -> dict:
             "spectralCentroidHz": avg_centroid,
             "h1MinusH2Db": avg_h1h2,
         },
+        "vocalTest": vocal_test,
         "history": history[:40],
         "offlineRecommendations": [],
         "aiFeedback": existing.get("aiFeedback"),
@@ -369,9 +410,41 @@ def get_profile(name: str) -> dict:
             return recompute_profile(safe)
         raise FileNotFoundError(f"Profile not found: {safe}")
     data = json.loads(paths["file"].read_text(encoding="utf-8"))
-    if data.get("songsCount") and not data.get("offlineRecommendations"):
+    if data.get("medianMidi") is not None and not data.get("offlineRecommendations"):
         data["offlineRecommendations"] = recommend_songs_for_profile(data, lang="all", limit=16)
     return data
+
+
+def save_vocal_test_to_profile(
+    profile_name: str,
+    test_result: dict,
+    *,
+    audio_samples=None,
+    audio_sr: int = 16000,
+    flac_writer=None,
+) -> tuple[dict, dict]:
+    """Persist a 3-step guided vocal baseline test into profile.json (and optional voice FLAC)."""
+    safe = sanitize_profile_name(profile_name)
+    paths = ensure_profile_folders(safe)
+    existing = get_profile(safe) if paths["file"].is_file() else _empty_profile(safe)
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    voice_flac_path = ""
+    if audio_samples is not None and flac_writer is not None:
+        dest = paths["voices"] / f"{stamp}-teste-vocal-voice.flac"
+        if flac_writer(audio_samples, dest, audio_sr):
+            voice_flac_path = str(dest.resolve())
+
+    saved_test = dict(test_result)
+    saved_test["ok"] = True
+    saved_test["createdAt"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+    if voice_flac_path:
+        saved_test["voiceFlacPath"] = voice_flac_path
+
+    existing["vocalTest"] = saved_test
+    _write_json(paths["file"], existing)
+    updated_profile = recompute_profile(safe)
+    return saved_test, updated_profile
 
 
 def record_session_to_profile(

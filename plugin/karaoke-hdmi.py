@@ -70,11 +70,26 @@ def select_application_output(sink: dict) -> None:
         raise RuntimeError("The application audio output could not be selected")
 
 
+def _sink_volume_percent(sink: dict) -> int | None:
+    values: list[int] = []
+    for channel in (sink.get("volume") or {}).values():
+        if isinstance(channel, dict):
+            pct = str(channel.get("value_percent") or "").strip().rstrip("%")
+            if pct.isdecimal():
+                values.append(int(pct))
+    return max(values) if values else None
+
+
 def start_return(route: ReturnRoute, sink: dict, source: dict) -> None:
     # Keep the output quiet until the new stream's initial volume is applied.
     restore_output = not sink["mute"]
     if restore_output:
         pactl("set-sink-mute", route.sink, "1")
+
+    if route.min_sink_volume is not None:
+        current_vol = _sink_volume_percent(sink)
+        if current_vol is None or current_vol < route.min_sink_volume:
+            pactl("set-sink-volume", route.sink, f"{route.min_sink_volume}%")
 
     module_index = None
     try:

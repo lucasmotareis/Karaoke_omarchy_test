@@ -395,8 +395,10 @@ def classify_voice_type(
         confidence = "high"
     elif songs_count == 2:
         confidence = "medium"
-    else:
+    elif songs_count == 1:
         confidence = "low"
+    else:
+        confidence = "baseline"
 
     return {
         "code": code,
