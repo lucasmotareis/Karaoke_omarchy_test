@@ -1,4 +1,4 @@
-"""Download a user-supplied media URL into Downloads using yt-dlp."""
+"""Download a user-supplied media URL into the dedicated Karaoke originals folder using yt-dlp."""
 
 import json
 import os

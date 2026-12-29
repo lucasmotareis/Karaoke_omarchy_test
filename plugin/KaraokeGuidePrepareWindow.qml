@@ -16,7 +16,10 @@ Window {
   property string link: ""
   property string file: ""
   property string result: ""
+  property string instrumentalResult: ""
   property string stage: ""
+  property string backend: ""
+  property int progress: -1
   property string errorKey: ""
   property bool cancelling: false
 
@@ -24,7 +27,7 @@ Window {
   readonly property string scriptPath: decodeURIComponent(
     String(Qt.resolvedUrl("karaoke-prepare.py")).replace(/^file:\/\//, ""))
   readonly property real margin: Commons.Style.space(20)
-  readonly property int cardWidth: Commons.Style.space(450)
+  readonly property int cardWidth: Commons.Style.space(470)
   readonly property int cardHeight: Math.ceil(contents.implicitHeight + margin * 2)
 
   title: strings.t("guide.prepare-title")
@@ -41,7 +44,22 @@ Window {
 
   function resetResult() {
     result = ""
+    instrumentalResult = ""
+    backend = ""
+    progress = -1
     errorKey = ""
+  }
+
+  function statusLine() {
+    if (!worker.running) return window.strings.t(window.errorKey)
+    if (window.cancelling) return window.strings.t("guide.prepare-cancelling")
+    let text = window.strings.t(window.stage)
+    if (window.stage === "guide.prepare-separating") {
+      if (window.backend.startsWith("gpu")) text += " (GPU)"
+      else if (window.backend !== "") text += " (CPU)"
+      if (window.progress >= 0) text += " · " + window.progress + "%"
+    }
+    return text
   }
 
   function start() {
@@ -70,7 +88,10 @@ Window {
       onRead: function(line) {
         const event = JSON.parse(line)
         if (event.stage) window.stage = event.stage
+        if (typeof event.backend === "string") window.backend = event.backend
+        if (typeof event.progress === "number") window.progress = event.progress
         if (event.result) window.result = event.result
+        if (event.instrumental) window.instrumentalResult = event.instrumental
         if (event.error) window.errorKey = event.error
       }
     }
@@ -191,16 +212,28 @@ Window {
       Layout.fillWidth: true
       visible: worker.running || window.errorKey !== ""
       wrapMode: Text.WordWrap
-      text: window.strings.t(worker.running
-                            ? (window.cancelling ? "guide.prepare-cancelling" : window.stage)
-                            : window.errorKey)
+      text: window.statusLine()
     }
 
-    GuideText {
+    ColumnLayout {
       Layout.fillWidth: true
       visible: !worker.running && window.result !== ""
-      elide: Text.ElideMiddle
-      text: window.result.split("/").pop()
+      spacing: Commons.Style.space(3)
+
+      GuideText {
+        Layout.fillWidth: true
+        elide: Text.ElideMiddle
+        text: window.strings.t("guide.prepare-result-vocal").arg(window.result.split("/").pop())
+      }
+
+      GuideText {
+        Layout.fillWidth: true
+        visible: window.instrumentalResult !== ""
+        elide: Text.ElideMiddle
+        opacity: 0.8
+        font.pixelSize: Commons.Style.font.bodySmall
+        text: window.strings.t("guide.prepare-result-instrumental").arg(window.instrumentalResult.split("/").pop())
+      }
     }
 
     RowLayout {

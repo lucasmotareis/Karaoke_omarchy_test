@@ -1,10 +1,10 @@
-"""Prepare a reusable vocal file from a download or a local recording."""
+"""Prepare reusable Voz-guia and Instrumental FLAC stems from a URL or local file."""
 
 import argparse
 import fcntl
+import importlib.util
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -15,6 +15,13 @@ from wave import open as open_wave
 
 from karaoke_guide_audio import GuideError
 from karaoke_media import probe_audio
+from karaoke_paths import (
+    cache_folder,
+    clean_title,
+    guides_folder,
+    migraphx_cache_folder,
+    originals_folder,
+)
 
 
 VOCAL_MODEL = "UVR_MDXNET_KARA_2.onnx"
@@ -28,53 +35,58 @@ class RecordingTime:
     leading_silence: int
 
 
+@dataclass(frozen=True)
+class PreparedStems:
+    vocal: Path
+    instrumental: Path
+    backend: str
+
+
 def emit(**event) -> None:
     print(json.dumps(event), flush=True)
 
 
-def separator_environment() -> None:
+def has_native_onnx_runtime() -> bool:
+    return (
+        importlib.util.find_spec("onnxruntime") is not None
+        and importlib.util.find_spec("numpy") is not None
+    )
+
+
+def separator_venv_python() -> Path | None:
     data_dir = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    environment = data_dir / "omarchy/voz-guia/separator"
-    if Path(sys.prefix) == environment:
+    python = data_dir / "omarchy/voz-guia/separator/bin/python"
+    return python if python.is_file() else None
+
+
+def ensure_runtime() -> None:
+    """Prefer system Python when ROCm/MIGraphX onnxruntime is installed; otherwise execv the separator venv."""
+    if has_native_onnx_runtime():
         return
-    python = environment / "bin/python"
-    if not python.is_file():
+    python = separator_venv_python()
+    if python is None:
+        raise GuideError("guide.prepare-runtime")
+    if Path(sys.executable).resolve() == python.resolve():
         raise GuideError("guide.prepare-runtime")
     os.execv(python, [str(python), "-B", str(Path(__file__).resolve()), *sys.argv[1:]])
 
 
-def cache_folder() -> Path:
-    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "omarchy/voz-guia"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return folder
-
-
 def output_folder() -> Path:
-    try:
-        music = subprocess.check_output(
-            ["/usr/bin/xdg-user-dir", "MUSIC"], text=True, stderr=subprocess.DEVNULL, timeout=3,
-        ).strip()
-    except (OSError, subprocess.SubprocessError):
-        music = ""
-    return (Path(music) if music and Path(music) != Path.home() else Path.home() / "Music") / "Voz-guia"
+    return guides_folder()
 
 
 def downloads_folder() -> Path:
-    try:
-        downloads = subprocess.check_output(
-            ["/usr/bin/xdg-user-dir", "DOWNLOAD"], text=True, stderr=subprocess.DEVNULL, timeout=3,
-        ).strip()
-    except (OSError, subprocess.SubprocessError):
-        downloads = ""
-    return Path(downloads) if downloads and Path(downloads) != Path.home() else Path.home() / "Downloads"
+    return originals_folder()
 
 
 def run_tool(command: list[str], error_key: str, **options) -> None:
     try:
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
     except (OSError, subprocess.SubprocessError) as error:
-        print(f"karaoke-prepare stage={error_key} tool={Path(command[0]).name} error={type(error).__name__}",
-              file=sys.stderr)
+        print(
+            f"karaoke-prepare stage={error_key} tool={Path(command[0]).name} error={type(error).__name__}",
+            file=sys.stderr,
+        )
         raise GuideError(error_key) from error
 
 
@@ -99,7 +111,6 @@ def extract_audio(source: Path, output: Path) -> RecordingTime:
         probe_audio(source, formats=AUDIO_VIDEO_FORMATS)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         raise GuideError("guide.prepare-no-audio") from error
-    # Start at the video's time zero, including silence before a delayed audio stream.
     run_tool(
         [
             "/usr/bin/ffmpeg", "-v", "error", "-nostdin", "-copyts", "-start_at_zero",
@@ -113,98 +124,204 @@ def extract_audio(source: Path, output: Path) -> RecordingTime:
     return recording_time(output)
 
 
-def separator_command(cache: Path) -> list[str]:
-    binary = Path(sys.executable).with_name("audio-separator")
-    if not binary.is_file():
-        raise GuideError("guide.prepare-runtime")
-    return [str(binary), "--model_filename", VOCAL_MODEL, "--model_file_dir", str(cache), "--log_level", "warning"]
+def separator_binary() -> Path | None:
+    candidate = Path(sys.executable).with_name("audio-separator")
+    if candidate.is_file():
+        return candidate
+    venv_py = separator_venv_python()
+    if venv_py is not None:
+        venv_bin = venv_py.with_name("audio-separator")
+        if venv_bin.is_file():
+            return venv_bin
+    return None
 
 
 def prepare_model(cache: Path) -> Path:
     models = cache / "models"
-    assets = ("vr_model_data.json", "mdx_model_data.json", VOCAL_MODEL)
+    assets = ("mdx_model_data.json", VOCAL_MODEL)
     with (cache / "model.lock").open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if all((models / asset).is_file() for asset in assets):
             return models
+        binary = separator_binary()
+        if binary is None:
+            raise GuideError("guide.prepare-runtime")
         emit(stage="guide.prepare-model")
         with tempfile.TemporaryDirectory(prefix="model-", dir=cache) as folder:
             download = Path(folder)
             run_tool(
-                [*separator_command(download), "--download_model_only"],
-                "guide.prepare-model-error", timeout=300,
+                [
+                    str(binary), "--model_filename", VOCAL_MODEL,
+                    "--model_file_dir", str(download), "--log_level", "warning",
+                    "--download_model_only",
+                ],
+                "guide.prepare-model-error",
+                timeout=300,
             )
             if not all((download / asset).is_file() for asset in assets):
                 raise GuideError("guide.prepare-model-error")
             models.mkdir(exist_ok=True)
-            for asset in assets:
-                (download / asset).replace(models / asset)
+            for asset in ("vr_model_data.json", "mdx_model_data.json", VOCAL_MODEL):
+                if (download / asset).is_file():
+                    (download / asset).replace(models / asset)
     return models
 
 
-def separate_voice(pcm: Path, working: Path, cache: Path) -> Path:
+def separate_stems(pcm: Path, working: Path, cache: Path, *, prefer_gpu: bool = True) -> tuple[Path, Path, str]:
     models = prepare_model(cache)
+    vocals = working / "vocals.wav"
+    instrumental = working / "instrumental.wav"
+
     emit(stage="guide.prepare-separating")
+    if has_native_onnx_runtime():
+        from karaoke_mdx import separate_stems as run_mdx
+
+        last_percent = -1
+
+        def report_backend(name: str) -> None:
+            emit(stage="guide.prepare-separating", backend=name)
+
+        def report_progress(done: int, total: int) -> None:
+            nonlocal last_percent
+            pct = int(round(100 * done / max(1, total)))
+            if pct != last_percent:
+                last_percent = pct
+                emit(stage="guide.prepare-separating", progress=pct)
+
+        try:
+            backend = run_mdx(
+                pcm,
+                models / VOCAL_MODEL,
+                models / "mdx_model_data.json",
+                vocals,
+                instrumental,
+                prefer_gpu=prefer_gpu,
+                migraphx_cache_dir=migraphx_cache_folder(),
+                on_backend=report_backend,
+                on_progress=report_progress,
+            )
+            if (
+                vocals.is_file() and vocals.stat().st_size > 44
+                and instrumental.is_file() and instrumental.stat().st_size > 44
+            ):
+                return vocals, instrumental, backend
+        except Exception as error:
+            print(f"karaoke-prepare direct mdx error={type(error).__name__}: {error}", file=sys.stderr)
+
+    # Fallback to audio-separator CLI outputting both stems in a single pass.
+    binary = separator_binary()
+    if binary is None:
+        raise GuideError("guide.prepare-separate-error")
     run_tool(
         [
-            *separator_command(models), "--single_stem", "Vocals",
+            str(binary), "--model_filename", VOCAL_MODEL,
+            "--model_file_dir", str(models), "--log_level", "warning",
             "--output_format", "WAV", "--output_dir", str(working),
-            "--sample_rate", str(SAMPLE_RATE), "--custom_output_names", '{"Vocals":"vocals"}',
+            "--sample_rate", str(SAMPLE_RATE),
+            "--mdx_batch_size", "4",
+            "--custom_output_names", '{"Vocals":"vocals","Instrumental":"instrumental"}',
             str(pcm),
         ],
         "guide.prepare-separate-error",
-        env=dict(os.environ, CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="4", MKL_NUM_THREADS="4"),
+        env=dict(os.environ, CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="6", MKL_NUM_THREADS="6"),
     )
-    voice = working / "vocals.wav"
-    if not voice.is_file() or voice.stat().st_size <= 44:
+    if (
+        not vocals.is_file() or vocals.stat().st_size <= 44
+        or not instrumental.is_file() or instrumental.stat().st_size <= 44
+    ):
         raise GuideError("guide.prepare-separate-error")
-    return voice
+    return vocals, instrumental, "cpu-cli"
 
 
-def save_voice(
-    voice: Path,
+def _encode_flac(source_wav: Path, output_flac: Path, timing: RecordingTime, metadata: dict[str, str]) -> None:
+    silence = timing.leading_silence
+    filter_graph = (
+        f"aresample={SAMPLE_RATE},atrim=start_sample={silence},asetpts=N/SR/TB,"
+        f"adelay={silence}S:all=1,apad,atrim=end_sample={timing.frames}"
+    )
+    meta_args: list[str] = []
+    for key, value in metadata.items():
+        if value:
+            meta_args.extend(["-metadata", f"{key}={value}"])
+    run_tool(
+        [
+            "/usr/bin/ffmpeg", "-v", "error", "-nostdin", "-i", str(source_wav),
+            "-af", filter_graph, *meta_args,
+            "-ac", "2", "-c:a", "flac", str(output_flac),
+        ],
+        "guide.prepare-save-error",
+    )
+    audio = probe_audio(output_flac)
+    if audio.codec != "flac" or audio.samples != timing.frames:
+        raise GuideError("guide.prepare-save-error")
+
+
+def _reserve_stem_pair(destination: Path, title: str) -> tuple[Path, Path]:
+    suffix = ""
+    for index in range(2, 1002):
+        vocal = destination / f"{title} - Voz-guia{suffix}.flac"
+        inst = destination / f"{title} - Instrumental{suffix}.flac"
+        if not vocal.exists() and not inst.exists():
+            return vocal, inst
+        suffix = f" ({index})"
+    raise GuideError("guide.prepare-save-error")
+
+
+def save_stems(
+    vocal_wav: Path,
+    instrumental_wav: Path,
     timing: RecordingTime,
     name: str,
     destination: Path,
     *,
     source_path: Path | None = None,
-) -> Path:
+) -> tuple[Path, Path]:
     destination.mkdir(parents=True, exist_ok=True)
-    title = re.sub(r'[^\w .()–—-]', "_", name).strip(" .")[:88] or "Áudio"
+    title = clean_title(name)
+    source_str = str(source_path.resolve()) if source_path else ""
+
     with tempfile.TemporaryDirectory(prefix=".voz-guia-", dir=destination) as folder:
-        prepared = Path(folder) / "voz.flac"
-        # The separator can leave faint noise in a silent intro. Replace just
-        # those leading frames, preserving their duration and all cue positions.
-        silence = timing.leading_silence
-        filter_graph = (
-            f"aresample={SAMPLE_RATE},atrim=start_sample={silence},asetpts=N/SR/TB,"
-            f"adelay={silence}S:all=1,apad,atrim=end_sample={timing.frames}"
+        vocal_target, inst_target = _reserve_stem_pair(destination, title)
+        staged_vocal = Path(folder) / "voz.flac"
+        staged_inst = Path(folder) / "instrumental.flac"
+
+        _encode_flac(
+            vocal_wav,
+            staged_vocal,
+            timing,
+            {"VOZ_GUIA_SOURCE": source_str, "VOZ_GUIA_INSTRUMENTAL": str(inst_target)},
         )
-        metadata_args = ["-metadata", f"VOZ_GUIA_SOURCE={source_path.resolve()}"] if source_path else []
-        run_tool(
-            [
-                "/usr/bin/ffmpeg", "-v", "error", "-nostdin", "-i", str(voice),
-                "-af", filter_graph,
-                *metadata_args,
-                "-ac", "2", "-c:a", "flac", str(prepared),
-            ],
-            "guide.prepare-save-error",
+        _encode_flac(
+            instrumental_wav,
+            staged_inst,
+            timing,
+            {"VOZ_GUIA_SOURCE": source_str, "VOZ_GUIA_VOCAL": str(vocal_target)},
         )
-        audio = probe_audio(prepared)
-        if audio.codec != "flac" or audio.samples != timing.frames:
-            raise GuideError("guide.prepare-save-error")
-        suffix = ""
-        for index in range(2, 1002):
-            result = destination / f"{title} - Voz-guia{suffix}.flac"
+
+        # Link atomically; if a concurrent run grabbed the suffix, retry with a fresh pair.
+        for _ in range(8):
             try:
-                result.hardlink_to(prepared)
-                return result
+                vocal_target.hardlink_to(staged_vocal)
             except FileExistsError:
-                suffix = f" ({index})"
+                vocal_target, inst_target = _reserve_stem_pair(destination, title)
+                continue
+            try:
+                inst_target.hardlink_to(staged_inst)
+                return vocal_target, inst_target
+            except FileExistsError:
+                vocal_target.unlink(missing_ok=True)
+                vocal_target, inst_target = _reserve_stem_pair(destination, title)
     raise GuideError("guide.prepare-save-error")
 
 
-def prepare(*, file: Path | None, url: str | None, destination: Path, downloads: Path | None = None) -> Path:
+def prepare(
+    *,
+    file: Path | None,
+    url: str | None,
+    destination: Path,
+    downloads: Path | None = None,
+    prefer_gpu: bool = True,
+) -> PreparedStems:
     from karaoke_download import download_media
 
     cache = cache_folder()
@@ -221,9 +338,10 @@ def prepare(*, file: Path | None, url: str | None, destination: Path, downloads:
         pcm = working / "original.wav"
         emit(stage="guide.prepare-extracting")
         timing = extract_audio(source, pcm)
-        voice = separate_voice(pcm, working, cache)
+        vocal_wav, inst_wav, backend = separate_stems(pcm, working, cache, prefer_gpu=prefer_gpu)
         emit(stage="guide.prepare-saving")
-        return save_voice(voice, timing, name, destination, source_path=source)
+        vocal_flac, inst_flac = save_stems(vocal_wav, inst_wav, timing, name, destination, source_path=source)
+        return PreparedStems(vocal=vocal_flac, instrumental=inst_flac, backend=backend)
 
 
 def cancel(_signum, _frame) -> None:
@@ -237,17 +355,19 @@ def main() -> int:
     inputs.add_argument("--url")
     parser.add_argument("--download-dir", type=Path)
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--cpu", action="store_true", help="Force CPU execution instead of GPU")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, cancel)
     try:
-        separator_environment()
-        path = prepare(
+        ensure_runtime()
+        prepared = prepare(
             file=args.file,
             url=args.url,
             destination=(args.output_dir or output_folder()).resolve(),
             downloads=(args.download_dir or downloads_folder()).resolve(),
+            prefer_gpu=not args.cpu,
         )
-        emit(result=str(path))
+        emit(result=str(prepared.vocal), instrumental=str(prepared.instrumental), backend=prepared.backend)
     except GuideError as error:
         emit(error=str(error))
         return 1
